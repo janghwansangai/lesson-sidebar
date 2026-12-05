@@ -15,6 +15,8 @@ const START_HINT = { youtube: '0:45', video: '1:20', pdf: '3쪽', pptx: '3번 �
 let S = null;
 let addSec = null;
 let msgTimer = 0, lastMsg = '';
+// 보관함 고르기: 처음(보관함 없음)이거나 '위치 바꾸기'를 눌렀을 때 보인다. 보관함이 바뀌면 저절로 닫힌다
+let choosing = false, chooseFrom = null, findAsked = false;
 
 function render(){
   if (!S) return;
@@ -32,12 +34,14 @@ function renderLibrary(){
   // 처음에는 짧은 위치 (전체 경로에는 사용자 이름·이메일이 들어 있음) · 누르면 전체 경로
   $('#lib-path').textContent = L.root ? (S.fullPath ? L.root : L.where) : '아직 정하지 않았습니다';
   $('#lib-path').disabled = !L.root;
-  $('#lib-setup').hidden = !!L.root;
+  if (choosing && L.root !== chooseFrom) choosing = false;
+  const setup = !L.root || choosing;
+  $('#lib-setup').hidden = !setup;
+  $('#lib-change').textContent = choosing ? '닫기' : '위치 바꾸기';
   $('#new-btn').disabled = !L.root;
-  if (!L.root){
-    $('#lib-setup').innerHTML = `<p><b>수업 보관함 위치를 정해 주세요.</b> 수업 폴더들이 이곳에 모입니다. 구글 드라이브 안에 두면 윈도우·맥에서 함께 쓸 수 있습니다.</p>` +
-      L.suggestions.map((s, i) => `<button class="btn" data-sug="${i}" type="button">${esc(s.label)}<small>${esc(s.where)}</small></button>`).join('') +
-      `<button class="btn" data-sug="pick" type="button">다른 위치 고르기</button>`;
+  if (setup){
+    if (!L.root && !findAsked){ findAsked = true; api.act('findLibraries'); }
+    $('#lib-setup').innerHTML = setupHtml(L);
   }
   const cur = S.doc?.root;
   const q = $('#lib-search').value.normalize('NFC').toLowerCase().split(/\s+/).filter(Boolean);
@@ -52,6 +56,30 @@ function renderLibrary(){
       (l.conflicts ? `<span class="tag lock">충돌 사본 ${l.conflicts}개</span>` : '') + '</li>').join('');
   $('#lib-hidden').hidden = !L.root || !L.hidden;
   $('#lib-hidden').textContent = `목록에서 뺀 수업 ${L.hidden}개 · 폴더는 그대로 있고, "다른 폴더 열기"로 열면 다시 나옵니다`;
+}
+
+function setupHtml(L){
+  const F = L.found;
+  const found = F?.list ?? [];
+  const btn = (attr, label, where, extra = '', off = false) =>
+    `<button class="btn" ${attr} type="button"${off ? ' disabled' : ''}><span>${esc(label)}${extra}</span><small>${esc(where)}</small></button>`;
+  let h = L.root
+    ? `<p><b>다른 수업 보관함 고르기</b> 다른 PC(맥·윈도우)와 <b>같은 구글 드라이브 폴더</b>를 고르면 그 PC에서 준비한 수업이 여기 목록에도 나옵니다.</p>`
+    : `<p><b>수업 보관함 위치를 정해 주세요.</b> 수업 폴더들이 이곳에 모입니다. 구글 드라이브 안에 두면 윈도우·맥에서 함께 쓸 수 있습니다.</p>`;
+  if (F?.busy) h += `<p class="finding">구글 드라이브에서 쓰던 보관함을 찾는 중…</p>`;
+  if (found.length){
+    h += `<p class="sub">구글 드라이브에서 찾은 보관함</p>` + found.map((f, i) =>
+      btn(`data-found="${i}"`, f.name, f.where, ` <span class="cnt">수업 ${f.count}개${f.current ? ' · 지금 보관함' : ''}</span>`, f.current)).join('');
+  } else if (F && !F.busy && !F.none){
+    h += `<p class="finding">구글 드라이브에서 쓰던 보관함을 찾지 못했습니다${F.partial ? ' (드라이브가 커서 앞부분만 찾아봄 · "다른 위치 고르기"로 직접 고르세요)' : ''}</p>`;
+  }
+  if (F?.partial && found.length) h += `<p class="finding">드라이브가 커서 앞부분만 찾아봤습니다. 없으면 "다른 위치 고르기"로 직접 고르세요.</p>`;
+  const sug = L.suggestions.map((s, i) => ({ s, i })).filter(({ i }) => !found.some(f => f.dup === i));   // 찾은 보관함과 같은 추천은 한 번만
+  if (sug.length) h += (found.length || L.root ? `<p class="sub">새로 만들 곳</p>` : '') +
+    sug.map(({ s, i }) => btn(`data-sug="${i}"`, s.label, s.where, s.current ? ' <span class="cnt">지금 보관함</span>' : '', s.current)).join('');
+  h += `<button class="btn" data-sug="pick" type="button"><span>다른 위치 고르기</span><small>폴더를 직접 고릅니다 (다른 PC에서 쓰던 보관함 폴더도 됩니다)</small></button>`;
+  if (L.root) h += `<button class="btn" data-sug="cancel" type="button">취소</button>`;
+  return h;
 }
 
 function renderDoc(d){
@@ -132,11 +160,19 @@ function toast(m){
 
 // ---------- 보관함 ----------
 $('#lib-setup').addEventListener('click', e => {
-  const b = e.target.closest('[data-sug]'); if (!b) return;
+  const b = e.target.closest('[data-sug],[data-found]'); if (!b || b.disabled) return;
+  if (b.dataset.found !== undefined) return api.act('setLibrary', { path: S.library.found.list[Number(b.dataset.found)].path });
+  if (b.dataset.sug === 'cancel'){ choosing = false; return render(); }
   if (b.dataset.sug === 'pick') return api.act('chooseLibrary');
   api.act('setLibrary', { path: S.library.suggestions[Number(b.dataset.sug)].path });
 });
-$('#lib-change').addEventListener('click', () => api.act('chooseLibrary'));
+// 위치 바꾸기: 바로 폴더 창을 띄우지 않고, 구글 드라이브에서 찾은 보관함·추천 위치·직접 고르기를 함께 보여 준다
+$('#lib-change').addEventListener('click', () => {
+  if (!S.library.root) return api.act('chooseLibrary');   // 처음에는 고르기 칸이 이미 보인다
+  choosing = !choosing;
+  if (choosing){ chooseFrom = S.library.root; api.act('findLibraries'); }
+  render();
+});
 for (const b of ['#lib-path', '#doc-path']) $(b).addEventListener('click', () => api.act('togglePath'));
 $('#lib-list').addEventListener('click', e => { const li = e.target.closest('[data-folder]'); if (li) api.act('openLesson', { folder: li.dataset.folder }); });
 $('#lib-list').addEventListener('keydown', e => { const li = e.target.closest('[data-folder]'); if (li && (e.key === 'Enter' || e.key === ' ')){ e.preventDefault(); api.act('openLesson', { folder: li.dataset.folder }); } });

@@ -16,7 +16,7 @@ import { loadLesson } from './core/lesson.js';
 import { startFileServer } from './core/fileserver.js';
 import { Session, TILE_LAYOUTS } from './core/session.js';
 import { LessonDoc } from './core/editor.js';
-import { listLessons, suggestRoots, LIB_NAME, shortPath, libraryProblem, moveLesson, hiddenLessons, setHidden, inLibrary } from './core/library.js';
+import { listLessons, suggestRoots, searchStarts, findLibraries, LIB_NAME, shortPath, libraryProblem, moveLesson, hiddenLessons, setHidden, inLibrary } from './core/library.js';
 import { writeLock, clearLock, otherLock, deviceName } from './core/lock.js';
 import { exportBundle, inspectBundle, importBundle, findExisting, fmtBytes } from './core/bundle.js';
 import { precheck, checkLink, cloudOf } from './core/precheck.js';
@@ -1333,6 +1333,35 @@ function openPrep(){
 
 const libraryRoot = () => readSettings().libraryRoot ?? null;
 
+// 보관함 고르기에 보일 것: 추천 위치(처음 한 번 읽어 둠)와 구글 드라이브에서 찾은, 이미 쓰던 보관함 (다른 PC가 만든 것 포함)
+let libSug = null, libFound = null, libFoundAt = 0;
+// 같은 폴더인지: 한글 이름의 NFC/NFD 차이(맥에서 만든 이름)와 윈도우의 대소문자 차이는 같은 것으로 본다
+const pathKey = p => { const r = path.resolve(String(p)).normalize('NFC'); return process.platform === 'win32' ? r.toLowerCase() : r; };
+const samePath = (a, b) => !!a && !!b && pathKey(a) === pathKey(b);
+function librarySuggestions(){
+  return libSug ??= suggestRoots().map(s => ({ ...s, where: shortPath(s.path) }));
+}
+async function findLibrariesNow(){
+  if (libFound?.busy) return;
+  if (libFound && Date.now() - libFoundAt < 60_000) return prepPush();   // 방금 찾았으면 그대로 (드라이브를 자꾸 훑지 않게)
+  libSug = null;
+  const starts = searchStarts(librarySuggestions());
+  if (!starts.length){ libFound = { busy: false, list: [], none: true }; return prepPush(); }
+  // 맥에 구글 계정이 여럿이면 어느 계정의 보관함인지 가린 메일로 붙인다 (추천과 같은 이름)
+  const acct = p => librarySuggestions().find(s => s.kind === 'drive' && s.label.includes('@') && p.startsWith(path.dirname(path.dirname(s.path)) + path.sep))?.label;
+  const show = list => list.slice(0, 8).map(f => ({ ...f, name: path.basename(f.path).normalize('NFC'),
+    where: acct(f.path) ? shortPath(f.path).replace(/^구글 드라이브/, acct(f.path)) : shortPath(f.path) }));
+  libFound = { busy: true, list: [] };
+  prepPush();
+  try {
+    // 찾는 대로 보여 준다 (맥 구글 드라이브는 처음 여는 폴더 목록을 받느라 느릴 수 있음)
+    const r = await findLibraries(starts, { onFound: list => { libFound = { busy: true, list: show(list) }; prepPush(); } });
+    libFound = { busy: false, partial: !r.done, list: show(r.list) };
+  } catch { libFound = { busy: false, list: [] }; }
+  libFoundAt = Date.now();
+  prepPush();
+}
+
 function prepSnapshot(){
   const root = libraryRoot();
   const openIds = doc && session.lesson?.root === doc.root
@@ -1343,7 +1372,10 @@ function prepSnapshot(){
     // 처음에는 짧은 위치(where)로 보인다: 전체 경로에는 PC 사용자 이름·구글 계정 이메일이 들어 있어 연수 화면에 띄우면 드러난다.
     // 위치 글자를 누르면 전체 경로로 바뀌고(fullPath), 그 선택은 설정에 남는다
     library: { root, where: shortPath(root), lessons: root ? listLessons(root) : [], libName: LIB_NAME, hidden: root ? hiddenLessons(root).size : 0,
-      suggestions: root ? [] : suggestRoots().map(s => ({ ...s, where: shortPath(s.path) })) },
+      // 추천 위치는 처음(보관함 없음)이나 고르기 칸을 열었을 때만 읽는다 (윈도우는 드라이브 문자마다 폴더 목록을 읽음)
+      suggestions: !root || libFound ? librarySuggestions().map(s => ({ ...s, current: samePath(s.path, root) })) : [],
+      found: libFound && { ...libFound, list: libFound.list.map(f => ({ ...f, current: samePath(f.path, root),
+        dup: librarySuggestions().findIndex(s => samePath(s.path, f.path)) })) } },
     doc: doc ? { ...doc.snapshot(), where: shortPath(doc.root), lockedBy } : null,
     running: session.lesson?.root ?? null, openIds, device: DEVICE, msg: prepMsg, platform: process.platform, fullPath: !!readSettings().prepFullPath,
     check: doc && lastCheck?.root === doc.root ? lastCheck : null,
@@ -1419,7 +1451,7 @@ function closeDocOutside(lib){
  *  (시험용 DEBUG: p.move = 'all'|'cur'|'keep'|'cancel') */
 async function changeLibrary(dir, p = {}){
   const old = libraryRoot();
-  if (old && path.resolve(old) === path.resolve(dir)){ note('지금 쓰는 보관함과 같은 위치입니다'); return; }
+  if (old && samePath(old, dir)){ note('지금 쓰는 보관함과 같은 위치입니다'); return; }
   const lessons = old ? listLessons(old).filter(l => !l.broken) : [];
   // 보던 수업이 예전 보관함 밖(다른 폴더 열기로 연 수업)이어도 함께 옮길 수 있게
   const cand = doc && !insideDir(doc.root, dir) && !lessons.some(l => l.folder === doc.root)
@@ -1536,6 +1568,8 @@ const PREP_ACTIONS = {
     await changeLibrary(dir, p);
   },
   togglePath(){ saveSettings({ prepFullPath: !readSettings().prepFullPath }); },
+  /** 보관함 고르기를 열 때: 구글 드라이브에서 이미 쓰던 보관함을 찾는다 (기다리지 않음 — 찾는 대로 화면에 보냄) */
+  findLibraries(){ findLibrariesNow().catch(e => logErr('findLibraries', e)); },
   async setLibrary(p){
     const dir = absPath(p.path); if (!dir) throw new Error('보관함 위치가 올바르지 않습니다');
     await changeLibrary(dir, p);
