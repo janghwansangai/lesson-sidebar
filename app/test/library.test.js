@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { shortPath, maskEmail, suggestRoots, libraryProblem, moveLesson, listLessons } from '../src/core/library.js';
+import { shortPath, maskEmail, suggestRoots, searchStarts, findLibraries, libraryProblem, moveLesson, listLessons } from '../src/core/library.js';
 
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), 'lib-'));
 
@@ -62,6 +62,65 @@ test('윈도우: 구글 드라이브 데스크톱이 깔려 있고, 그 드라�
   const docs = suggestRoots({ ...installed, ...base }).at(-1);
   assert.equal(docs.label, '이 PC의 문서 폴더');
   assert.equal(docs.path, 'C:\\Users\\kim\\Documents\\수업 사이드바');
+});
+
+test('윈도우: 구글 드라이브를 미러링으로 쓰면 사용자 폴더 안의 My Drive를 추천한다', () => {
+  const o = { platform: 'win32', home: 'C:\\Users\\kim', readdir: () => { throw new Error('없음'); }, env: { LOCALAPPDATA: 'C:\\Users\\kim\\AppData\\Local' },
+    exists: p => ['C:\\Users\\kim\\AppData\\Local\\Google\\DriveFS', 'C:\\Users\\kim\\My Drive'].includes(p) };
+  assert.deepEqual(suggestRoots(o).filter(s => s.kind === 'drive').map(s => [s.label, s.path]), [['구글 드라이브', 'C:\\Users\\kim\\My Drive\\수업 사이드바']]);
+  assert.deepEqual(suggestRoots({ ...o, exists: p => p === 'C:\\Users\\kim\\My Drive' }).filter(s => s.kind === 'drive'), []);   // 구글 드라이브 데스크톱이 없으면 이름만 같은 폴더
+});
+
+test('이미 쓰던 보관함은 구글 드라이브의 내 드라이브와 공유 드라이브에서 찾는다', () => {
+  const win = [{ kind: 'drive', path: 'G:\\내 드라이브\\수업 사이드바' }, { kind: 'documents', path: 'C:\\Users\\kim\\Documents\\수업 사이드바' }];
+  assert.deepEqual(searchStarts(win, { platform: 'win32', exists: p => p === 'G:\\공유 드라이브' }), ['G:\\내 드라이브', 'G:\\공유 드라이브']);
+  const mac = [{ kind: 'drive', path: '/Users/t/Library/CloudStorage/GoogleDrive-a@b.c/내 드라이브/수업 사이드바' }];
+  assert.deepEqual(searchStarts(mac, { platform: 'darwin', exists: () => false }), ['/Users/t/Library/CloudStorage/GoogleDrive-a@b.c/내 드라이브']);
+  assert.deepEqual(searchStarts([{ kind: 'documents', path: '/Users/t/Documents/수업 사이드바' }], { platform: 'darwin' }), []);   // 구글 드라이브가 없으면 찾지 않는다
+});
+
+test('구글 드라이브 깊은 곳의 보관함(다른 PC가 만든 것)을 찾는다', async () => {
+  const root = tmp(), my = path.join(root, '내 드라이브');
+  const deep = path.join(my, '자료', '강의', '2026 보관함');
+  lesson(deep, '1차 연수'); lesson(deep, '2차 연수', { 'lesson.json': '{}', '자료/안쪽/lesson.json': '{}' });   // 수업 폴더 안은 들어가지 않는다
+  lesson(path.join(my, '수업 사이드바'), '예전 수업');
+  lesson(my, '맨 위 수업');                                   // 내 드라이브 바로 아래 수업 → 내 드라이브가 보관함
+  lesson(path.join(my, '.숨김'), '숨은 수업');                 // 숨은 폴더는 보지 않는다
+  lesson(path.join(my, '1차 연수 자료', '_녹화'), '녹화 안');   // 녹화 폴더는 보지 않는다
+  mkdirSync(path.join(my, '사진', '2026'), { recursive: true });
+  const r = await findLibraries([my]);
+  assert.equal(r.done, true);
+  assert.deepEqual(r.list.map(f => [path.relative(root, f.path), f.count]),
+    [[path.join('내 드라이브', '자료', '강의', '2026 보관함'), 2], ['내 드라이브', 1], [path.join('내 드라이브', '수업 사이드바'), 1]]);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('드라이브가 아주 커도 정한 만큼만 찾고 멈춘다', async () => {
+  const dirent = (name, dir = true) => ({ name, isDirectory: () => dir });
+  let calls = 0;
+  const readdir = async p => { calls++; return p.endsWith('/x3') ? [dirent('lesson.json', false)] : ['x1', 'x2', 'x3'].map(n => dirent(n)); };
+  const px = { join: path.posix.join, dirname: path.posix.dirname };   // 윈도우 자동 검사에서도 같은 모양으로
+  const r = await findLibraries(['/d'], { ...px, readdir, dirs: 40 });
+  assert.equal(r.done, false);
+  assert.ok(calls <= 40, `폴더 ${calls}개를 읽음`);
+  assert.ok(r.list.length > 0);   // 멈추기 전에 찾은 것은 돌려준다
+  let t = 0;
+  const slow = await findLibraries(['/d'], { ...px, readdir, now: () => (t += 1000), ms: 3000 });
+  assert.equal(slow.done, false);
+  // 한 폴더에 하위 폴더가 아주 많아도 정한 수만큼만 쌓는다 (메모리·시간)
+  let wideCalls = 0;
+  const wide = async p => { wideCalls++; return p === '/w' ? Array.from({ length: 20000 }, (_, i) => dirent('f' + i)) : []; };
+  const w = await findLibraries(['/w'], { ...px, readdir: wide, dirs: 100 });
+  assert.equal(w.done, false);
+  assert.ok(wideCalls <= 100, `폴더 ${wideCalls}개를 읽음`);
+  // 목록을 받느라 오래 걸리는 폴더가 있어도 정한 시간에 멈추고, 그동안 찾은 것은 돌려준다 (찾는 대로 onFound로도 알림)
+  const seen = [];
+  const stuck = async p => p === '/d/x1' ? new Promise(() => {}) : readdir(p);
+  const t1 = Date.now();
+  const r2 = await findLibraries(['/d'], { ...px, readdir: stuck, ms: 300, depth: 2, onFound: l => seen.push(l.length) });
+  assert.ok(Date.now() - t1 < 1500);
+  assert.equal(r2.done, false);
+  assert.ok(r2.list.length > 0 && seen.length > 0);
 });
 
 function lesson(root, name, files = { 'lesson.json': JSON.stringify({ title: name, date: '2026-11-23', sections: [] }) }){

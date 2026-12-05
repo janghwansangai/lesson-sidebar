@@ -1,6 +1,6 @@
 // 수업 보관함: 수업 폴더들이 들어 있는 상위 폴더 (보통 구글 드라이브의 "수업 사이드바").
 import { readdirSync, readFileSync, existsSync, statSync, renameSync, mkdirSync, writeFileSync, realpathSync } from 'node:fs';
-import { cp, rm } from 'node:fs/promises';
+import { cp, rm, readdir as readdirP } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { otherLock } from './lock.js';
@@ -49,9 +49,78 @@ export function suggestRoots(o = {}){
         if (names.includes(my)) out.push({ kind: 'drive', label: `구글 드라이브 (${letter}:)`, path: P.join(top, my, LIB_NAME) });
       }
     }
+    // '미러링'으로 설정하면 드라이브 문자 대신 사용자 폴더 안의 'My Drive'·'내 드라이브'에 내려받는다
+    for (const my of installed ? ['내 드라이브', 'My Drive'] : []){
+      const p = P.join(home, my);
+      if (exists(p)) out.push({ kind: 'drive', label: '구글 드라이브', path: P.join(p, LIB_NAME) });
+    }
   }
   out.push({ kind: 'documents', label: platform === 'win32' ? '이 PC의 문서 폴더' : '이 맥의 문서 폴더', path: P.join(home, 'Documents', LIB_NAME) });
   return out;
+}
+
+/** 이미 쓰던 보관함을 찾을 곳: 추천에 나온 구글 드라이브의 '내 드라이브'와 그 옆 '공유 드라이브' */
+export function searchStarts(sug, { platform = process.platform, exists = existsSync } = {}){
+  const P = platform === 'win32' ? path.win32 : path.posix;
+  const out = [];
+  for (const s of sug.filter(s => s.kind === 'drive')){
+    const my = P.dirname(s.path);
+    out.push(my);
+    for (const shared of ['공유 드라이브', 'Shared drives']){
+      const p = P.join(P.dirname(my), shared);
+      if (exists(p)) out.push(p);
+    }
+  }
+  return [...new Set(out)];
+}
+
+// 구글 드라이브 안에서 이미 쓰던 수업 보관함 찾기 (2026-12-05 선생님 요청: 맥에서 준비한 수업을 윈도우 사이드바에서 불러오기 —
+// 맥 보관함이 '내 드라이브 › 폴더 › 폴더 › 보관함'처럼 깊이 있으면 윈도우에서 찾아 들어가기 어렵다).
+// 보관함 = 수업 폴더(lesson.json이 든 폴더)가 들어 있는 폴더. 가까운 곳부터 넓게 훑고(폴더 목록만 읽음, 파일 내용은 받지 않음),
+// 드라이브가 커도 오래 걸리지 않게 깊이·폴더 수·시간을 제한한다. 수업 폴더 안, 숨은 폴더(.으로 시작), 녹화·캡처 폴더는 들어가지 않는다.
+// 맥 구글 드라이브는 처음 여는 폴더의 목록을 받느라 한 폴더에 10초 넘게 걸리기도 해서(2026-12-05 이 맥에서 잼),
+// 8개를 동시에 읽되 느린 폴더 하나가 나머지를 막지 않게 하고, 찾는 대로 onFound로 알린다.
+const SKIP_DIR = /^[.$]|^(_녹화|_캡처|node_modules|System Volume Information)$/i;
+export async function findLibraries(starts, o = {}){
+  const { depth = 6, dirs = 5000, ms = 8000, now = Date.now, join = path.join, dirname = path.dirname, onFound = null, at = 8,
+    readdir = p => readdirP(p, { withFileTypes: true }) } = o;
+  // queue는 앞에서 꺼낼 때 shift() 대신 번호(qi)로 읽는다 (폴더가 많으면 shift가 매번 배열 전체를 당겨 느림).
+  // 어차피 dirs개까지만 읽으므로 그 넘게는 쌓지 않는다 (메모리)
+  const t0 = now(), found = new Map(), queue = [...new Set(starts)].map(p => [p, 0]);
+  let qi = 0, active = 0, done = true, stopped = false, timer;
+  const list = () => [...found].map(([p, count]) => ({ path: p, count })).sort((a, b) => b.count - a.count || a.path.localeCompare(b.path));
+  const visit = (dir, d, ents) => {
+    if (stopped) return;
+    if (d > 0 && ents.some(e => e.name === 'lesson.json' && !e.isDirectory())){
+      const lib = dirname(dir);
+      found.set(lib, (found.get(lib) ?? 0) + 1);
+      try { onFound?.(list()); } catch { /* 알리기가 실패해도 찾기는 계속 */ }
+      return;
+    }
+    if (d >= depth) return;
+    for (const e of ents){
+      if (!e.isDirectory() || SKIP_DIR.test(e.name)) continue;   // 바로 가기·링크(isDirectory 아님)는 따라가지 않는다 → 같은 폴더를 돌고 돌지 않음
+      if (queue.length >= dirs){ done = false; break; }
+      queue.push([join(dir, e.name), d + 1]);
+    }
+  };
+  await new Promise(resolve => {
+    const pump = () => {
+      if (stopped) return;
+      while (active < at && qi < queue.length){
+        if (now() - t0 > ms){ done = false; break; }
+        const [dir, d] = queue[qi++];
+        active++;
+        Promise.resolve().then(() => readdir(dir)).then(ents => visit(dir, d, ents)).catch(() => {}).finally(() => { active--; pump(); });
+      }
+      if (!active) resolve();
+    };
+    timer = setTimeout(() => { if (active || qi < queue.length) done = false; stopped = true; resolve(); }, ms);
+    pump();
+  });
+  clearTimeout(timer);
+  stopped = true;
+  return { list: list(), done };
 }
 
 /** 화면에 보일 짧은 위치. 사용자 이름·구글 계정 이메일이 든 앞부분은 빼고 바꿔 부른다.
