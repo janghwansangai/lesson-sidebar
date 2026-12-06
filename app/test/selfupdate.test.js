@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { download, currentMacApp, leftovers, MAC_SWAP } from '../src/core/selfupdate.js';
@@ -32,6 +32,31 @@ test('받기: 실패하면 잠시 기다렸다가 다시 받고, 끝내 안 되�
   assert.deepEqual(tries, [[1, 'HTTP 400'], [2, 'HTTP 400']]);
   await assert.rejects(download('https://x/b', path.join(dir, 'b'), { fetchFn: async () => new Response('', { status: 400 }), sleep: async () => {} }), e => e.message === 'HTTP 400' && 'detail' in e);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('받기 실패 기록: 거절한 서버와 주소를 남기되 주소의 서명(? 뒤)은 빼고', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'ls-dl-'));
+  const res = new Response('HTTP Error 400. The request is badly formed.', { status: 400, headers: { server: 'Microsoft-HTTPAPI/2.0', 'x-cache': 'MISS, MISS' } });
+  Object.defineProperty(res, 'url', { value: 'https://release-assets.example/a.dmg?sig=SECRET&se=1' });
+  await assert.rejects(download('https://x/a.dmg', path.join(dir, 'a'), { fetchFn: async () => res, waits: [] }), e =>
+    e.message === 'HTTP 400' && /^https:\/\/release-assets\.example\/a\.dmg server=Microsoft-HTTPAPI\/2\.0 x-cache=MISS, MISS HTTP Error 400/.test(e.detail) && !e.detail.includes('SECRET'));
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('맥 앱 폴더에 따로 넣는 파일은 이름이 모두 영문 (한글 이름은 Finder로 옮길 때 서명이 깨짐 → 예시 수업은 app.asar 안에)', () => {
+  const b = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).build;
+  const appDir = path.dirname(new URL('../package.json', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+  assert.ok(b.files.includes('sample-lesson/**/*'), '예시 수업은 app.asar 안에');
+  const extra = [...(b.extraResources ?? []), ...(b.mac?.extraResources ?? [])];
+  assert.ok(!extra.some(e => /sample-lesson/.test(e.from ?? e)), '예시 수업을 extraResources로 넣지 않는다');
+  const bad = [];
+  const walk = (p, rel) => {
+    if (/[^\x20-\x7e]/.test(rel)) bad.push(rel);
+    let st; try { st = statSync(p); } catch { return; }   // 아직 만들지 않은 도우미(winctl)는 건너뜀
+    if (st.isDirectory()) for (const n of readdirSync(p)) walk(path.join(p, n), `${rel}/${n}`);
+  };
+  for (const e of extra) walk(path.resolve(appDir, e.from ?? e), e.to ?? e.from ?? e);
+  assert.deepEqual(bad, []);
 });
 
 test('맥 앱 위치: 응용 프로그램 폴더의 앱만 (설치 파일 창에서 켠 것은 아님)', () => {

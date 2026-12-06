@@ -24,8 +24,10 @@ npm run smoke:mac           # 만든 앱을 켜서 예시 수업·준비 화면�
 3. 초안 Release: `gh release create v0.2.0 <dmg> --draft --target main --title "수업 사이드바 0.2.0" --notes-file <바뀐 것>`
 4. 윈도우 설치판: `gh workflow run release-win.yml -f tag=v0.2.0` — GitHub의 윈도우 기계가 시험용으로 만들어 켜 보기·조용히 설치→켜기→지우기를 한 뒤, 배포용을 만들어 그 초안에 올린다 (`.github/workflows/release-win.yml`)
 5. 세 파일의 지문(SHA-256)을 확인하고 **선생님께 확인받아** 공개: `gh release edit v0.2.0 --draft=false --latest` (공개 저장소라 누구나 받는다)
+6. 공개하자마자 이 맥에서 세 파일을 영문 앱 이름으로 **한 번씩 끝까지 받는다**: `curl -fsSL -A 'LessonSidebar-release-check' -o /dev/null -w '%{http_code}\n' <파일 주소>` (200이 셋). 0.3.9 이하 사이드바는 앱 이름에 한글이 들어 있어서, GitHub 파일 서버의 중간 저장소(캐시)에 없는 파일을 받으면 HTTP 400으로 거절당한다 — 한 번 받아 캐시에 올려 두면 옛 사이드바의 업데이트도 된다 (docs/poc/mac.md 83). 0.3.10부터는 영문 이름이라 상관없다
 - 0.3.2부터 사이드바의 **업데이트**가 받아서 바꿔 깐다 (`core/selfupdate.js`). 맥은 새 앱의 서명이 지금 앱과 **같은 인증서**일 때만 바꾼다 → 맥 설치판은 반드시 이 맥(키체인 "LessonSidebar Signing")에서 만든 것을 올린다. 자동 검사(GitHub)가 만든 설치판은 서명이 달라 거절되고 브라우저 내려받기로 넘어간다
 - 맥 설치판(DMG)은 APFS로 만든다 (`build.dmg.filesystem`). 예전 HFS+ DMG는 체험용 수업의 한글 파일 이름을 다른 방식(NFD)으로 적어 서명 검사가 "파일이 바뀜"으로 실패했다 (docs/poc/mac.md 64)
+- **맥 앱 폴더 안에 한글 이름 파일을 두지 않는다.** Finder로 DMG에서 끌어 옮기면 한글 파일 이름이 NFD로 바뀌어 서명이 깨지고 "손상된 앱"이 된다 (0.3.9, docs/poc/mac.md 83). 예시 수업은 0.3.10부터 `app.asar` 안(`build.files`)에 넣고 처음 켤 때 설정 폴더로 복사한다. `build/after-pack.cjs`가 앱 폴더 안에 영문이 아닌 이름이 있으면 만들기를 멈춘다
 - 설치판에는 예시 수업만 들어 있다 (선생님 수업·녹화·캡처는 들어가지 않음)
 
 ## 설치판 (윈도우, 더블클릭으로 설치·켜기)

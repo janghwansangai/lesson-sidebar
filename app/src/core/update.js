@@ -48,5 +48,16 @@ export async function checkUpdate(current, { fetchFn = fetch, platform, arch } =
   return { version, url: asset?.browser_download_url ?? page, page, size: asset?.size ?? null, sha256, notes: String(rel.body ?? '').trim().slice(0, 400) };
 }
 
+/**
+ * 인터넷에 보내는 앱 이름(User-Agent)을 영문으로. Electron은 앱 이름을 한글 그대로('수업사이드바/45.4.1') 넣는데, GitHub 설치 파일 서버
+ * (release-assets.githubusercontent.com 뒤의 Azure)는 영문이 아닌 글자가 든 요청을 'HTTP 400 The request is badly formed'로 거절한다.
+ * 그 파일이 중간 저장소(캐시)에 없을 때만 그래서, 새 버전을 막 올렸을 때 업데이트가 안 되고 나중에는 되기도 했다
+ * (0.3.4~0.3.9 업데이트 실패, 2026-12-06 확인 — docs/poc/mac.md 83). 영문이 아닌 글자가 든 낱말(이어진 것은 한 덩이)을 LessonSidebar/버전으로 바꾼다
+ */
+export function asciiUserAgent(ua, version){
+  return String(ua ?? '').replace(/\S*[^\x20-\x7e]\S*(?:\s+\S*[^\x20-\x7e]\S*)*/g, `LessonSidebar/${version}`).replace(/[^\x20-\x7e]/g, '').replace(/\s+/g, ' ').trim()
+    || `LessonSidebar/${version}`;
+}
+
 /** 열어도 되는 주소인지 (이 저장소의 Releases만) */
 export const isReleaseUrl = u => typeof u === 'string' && (u === RELEASES || u.startsWith(`${RELEASES}/`));

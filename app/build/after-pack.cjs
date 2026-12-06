@@ -16,6 +16,18 @@ exports.default = async function afterPack(ctx){
     console.log('  • CI 시험용 설치판: test-mode 표시를 넣었습니다');
   }
   if (mac){
+    // ③ 맥: 앱 폴더 안 파일·폴더 이름은 영문(ASCII)만. 한글 이름이 있으면 Finder로 끌어 옮길 때 이름 모양(NFC→NFD)이 바뀌어
+    //    서명이 깨지고 "손상된 앱"이 되었다 (0.3.9, docs/poc/mac.md 83). 한글 이름 자료는 app.asar 안에 넣는다 (package.json build.files)
+    const bad = [];
+    const walk = d => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })){
+        const p = path.join(d, e.name);
+        if (/[^\x20-\x7e]/.test(e.name)) bad.push(path.relative(appPath, p));
+        else if (e.isDirectory() && !e.isSymbolicLink()) walk(p);
+      }
+    };
+    walk(appPath);
+    if (bad.length) throw new Error(`맥 앱 안에 영문이 아닌 이름이 있습니다 (Finder로 옮기면 서명이 깨짐):\n  ${bad.slice(0, 20).join('\n  ')}`);
     const { flipFuses, FuseVersion, FuseV1Options } = require('@electron/fuses');
     await flipFuses(appPath, { version: FuseVersion.V1, [FuseV1Options.RunAsNode]: false });
     console.log('  • 맥: Node로 켜는 문(RunAsNode)을 껐습니다');

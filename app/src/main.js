@@ -2,7 +2,7 @@
 // 사이드바 창(교사 화면 왼쪽)과 수업 준비 창을 띄우고, 수업 진행 로직(Session)·수업 편집(LessonDoc)과 잇는다.
 import { app, BrowserWindow, ipcMain, screen, dialog, shell, net, globalShortcut, desktopCapturer, systemPreferences, session as eSession } from 'electron';
 import { copyFile } from 'node:fs/promises';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, statSync, cpSync, createReadStream, statfsSync, openSync, writeSync, closeSync, renameSync, copyFileSync, unlinkSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, statSync, createReadStream, statfsSync, openSync, writeSync, closeSync, renameSync, copyFileSync, unlinkSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
@@ -24,7 +24,7 @@ import { Chapters, clock } from './core/chapters.js';
 import { duplicateLesson, guideHtml, findConflicts, resolveConflict } from './core/reuse.js';
 import { Timing, liveView, memoFor, lanAddress } from './core/live.js';
 import { LiveServer } from './core/liveserver.js';
-import { checkUpdate, isReleaseUrl, REPO as GH_REPO } from './core/update.js';
+import { checkUpdate, isReleaseUrl, asciiUserAgent, REPO as GH_REPO } from './core/update.js';
 import { download, currentMacApp, stageMacUpdate, startMacSwap, startWinInstaller, leftovers, workDirOf, winUpdateDir } from './core/selfupdate.js';
 import qrcode from 'qrcode-generator';
 import { safeName } from './core/types.js';
@@ -44,22 +44,26 @@ const HOT_MARGIN = 48;   // 막대 높이 위아래 여유: 이 높이에서 왼
 const OPACITY_STEPS = [100, 90, 80, 70];
 const DEVICE = deviceName();
 
+// 시험 모드(SIDEBAR_DEBUG — 이 PC 안 조작 주소)와 디버깅 주소(--remote-debugging-port 등)는 개발 실행과 CI 시험용 설치판에서만.
+// 선생님이 쓰는 설치판에서 다른 프로그램이 이것으로 사이드바를 조작하거나 이 앱의 맥 권한(화면 기록 등)을 빌려 쓰지 못하게 (2026-11-22 보안 점검)
+const TEST_BUILD = !app.isPackaged || existsSync(path.join(process.resourcesPath, 'test-mode'));
+
 // 개발 중에는 설정·로그를 이 폴더 안에 둔다 (패키지로 만들면 운영체제 기본 위치)
-// (SIDEBAR_USERDATA를 주면 그 폴더를 쓴다: 선생님이 쓰는 앱 설정을 건드리지 않고 시험할 때)
-if (!app.isPackaged){
+// (SIDEBAR_USERDATA를 주면 그 폴더를 쓴다: 선생님이 쓰는 앱 설정을 건드리지 않고 시험할 때 — 시험용 설치판에서도)
+if (!app.isPackaged || (TEST_BUILD && process.env.SIDEBAR_USERDATA)){
   const ud = process.env.SIDEBAR_USERDATA ? path.resolve(process.env.SIDEBAR_USERDATA) : path.join(APP_DIR, '.userdata');
   app.setPath('userData', ud);
   app.setPath('crashDumps', path.join(ud, 'crash'));
   app.setPath('logs', path.join(ud, 'logs'));
 }
-
-// 시험 모드(SIDEBAR_DEBUG — 이 PC 안 조작 주소)와 디버깅 주소(--remote-debugging-port 등)는 개발 실행과 CI 시험용 설치판에서만.
-// 선생님이 쓰는 설치판에서 다른 프로그램이 이것으로 사이드바를 조작하거나 이 앱의 맥 권한(화면 기록 등)을 빌려 쓰지 못하게 (2026-11-22 보안 점검)
-const TEST_BUILD = !app.isPackaged || existsSync(path.join(process.resourcesPath, 'test-mode'));
 const DEBUG_ON = process.env.SIDEBAR_DEBUG === '1' && TEST_BUILD;
 if (!TEST_BUILD && ['remote-debugging-port', 'remote-debugging-pipe', 'inspect', 'inspect-brk', 'inspect-port', 'js-flags'].some(k => app.commandLine.hasSwitch(k))){
   app.exit(0);
 }
+
+// 인터넷에 보내는 앱 이름(User-Agent)은 영문으로: 한글 앱 이름이 들어 있으면 GitHub 설치 파일 서버가 HTTP 400으로 거절해
+// 업데이트를 받지 못했다 (core/update.js asciiUserAgent). 모든 창·세션의 기본값을 바꾼다
+app.userAgentFallback = asciiUserAgent(app.userAgentFallback, app.getVersion());
 
 // 설치판에서 앱을 두 번 눌러도 사이드바는 하나만 (두 번째는 기존 사이드바를 펼친다)
 const firstInstance = app.requestSingleInstanceLock();
@@ -67,11 +71,26 @@ if (!firstInstance) app.quit();
 
 const NO_TRUST = "손쉬운 사용 권한이 없어 자료 창을 찾거나 옮길 수 없습니다. 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용에서 '수업 사이드바'를 켜 주세요. 이미 켜져 있으면 −로 지운 뒤 사이드바를 다시 켜서 새로 허용해 주세요 (새로 설치하면 다시 해야 합니다)";
 
-/** 예시 수업 폴더. 설치판은 앱 안(바꾸면 안 되는 곳)에 들어 있으므로 설정 폴더로 한 번 복사해서 쓴다. */
+/**
+ * 예시 수업 폴더. 설치판은 앱 안(바꾸면 안 되는 곳)에 들어 있으므로 설정 폴더로 한 번 복사해서 쓴다.
+ * 설치판에서는 앱 묶음 파일(app.asar) 안에 있다. 맥 앱 폴더 안에 한글 이름 파일을 두면 Finder로 끌어 옮길 때 이름 모양(NFC→NFD)이
+ * 바뀌어 서명이 깨지고 "손상된 앱"이 되었다 (0.3.9, docs/poc/mac.md 83) — app.asar는 파일 하나라 이름이 바뀌지 않는다.
+ * asar 안은 하나씩 읽어 쓴다 (cpSync는 asar를 읽지 못할 수 있음). lesson.json을 맨 끝에 써서, 중간에 멈추면 다음에 다시 복사한다.
+ */
 function sampleLesson(){
   if (!app.isPackaged) return path.join(APP_DIR, 'sample-lesson');
   const dst = path.join(app.getPath('userData'), '체험용 수업');
-  if (!existsSync(path.join(dst, 'lesson.json'))) cpSync(path.join(process.resourcesPath, 'sample-lesson'), dst, { recursive: true });
+  if (existsSync(path.join(dst, 'lesson.json'))) return dst;
+  const copyDir = (src, to, top) => {
+    mkdirSync(to, { recursive: true });
+    const names = readdirSync(src).sort((a, b) => top ? (a === 'lesson.json') - (b === 'lesson.json') : 0);
+    for (const n of names){
+      const s = path.join(src, n), t = path.join(to, n);
+      if (statSync(s).isDirectory()) copyDir(s, t, false);
+      else writeFileSync(t, readFileSync(s));
+    }
+  };
+  copyDir(path.join(app.getAppPath(), 'sample-lesson'), dst, true);
   return dst;
 }
 
@@ -1213,9 +1232,10 @@ async function installUpdate(){
     // 받기는 업데이트만 쓰는 메모리 세션으로 하고, 다시 받을 때마다 새 세션(새 연결)으로 바꾼다.
     // 공개 직후 GitHub가 400으로 답하면 그 연결이 망가진 채 다시 쓰여 다시 받기가 모두 ERR_HTTP2_PROTOCOL_ERROR로
     // 실패했다 — 사이드바를 껐다 켜야만 됐다 (2026-11-22 v0.3.4 시험, docs/poc/mac.md 76)
-    let dl = eSession.fromPartition(`update-${Date.now()}`);
+    const dlSession = name => { const ss = eSession.fromPartition(name); ss.setUserAgent(`LessonSidebar/${app.getVersion()} (${process.platform})`); return ss; };
+    let dl = dlSession(`update-${Date.now()}`);
     await download(u.url, file, { fetchFn: (url, o) => dl.fetch(url, o), expected: u.size, sha256: u.sha256 ?? null, onProgress: pct => { u.pct = pct; if (Date.now() - shown > 400){ shown = Date.now(); updPush(); } },
-      onRetry: (n, e) => { dl.closeAllConnections?.().catch(() => {}); dl = eSession.fromPartition(`update-${Date.now()}-${n}`);
+      onRetry: (n, e) => { dl.closeAllConnections?.().catch(() => {}); dl = dlSession(`update-${Date.now()}-${n}`);
         logErr('업데이트 받기 다시', `${n}번째 · ${e.message} ${e.detail ?? ''}`); updSay(`새 버전을 받지 못해 잠시 뒤 다시 받습니다 (${e.message})`); } });
     got = true;
     u.phase = 'installing'; updPush();
