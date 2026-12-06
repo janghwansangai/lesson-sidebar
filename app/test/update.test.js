@@ -1,7 +1,7 @@
 // 새 버전 알림: 버전 비교, 이 PC에 맞는 설치 파일 고르기, 응답별 판단 (인터넷 없이 가짜 응답으로)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compareVersions, pickAsset, checkUpdate, isReleaseUrl } from '../src/core/update.js';
+import { compareVersions, pickAsset, checkUpdate, isReleaseUrl, asciiUserAgent } from '../src/core/update.js';
 
 const DL = 'https://github.com/janghwansangai/lesson-sidebar/releases/download/v0.2.0/';
 const assets = [
@@ -46,4 +46,14 @@ test('새 버전이면 내려받을 주소, 같거나 없거나 미리보기판�
   const nofile = await checkUpdate('0.1.0', { fetchFn: fake(200, { ...rel, assets: [] }), platform: 'darwin', arch: 'arm64' });
   assert.equal(nofile.url, rel.html_url);
   assert.ok(isReleaseUrl(u.url) && isReleaseUrl(rel.html_url) && !isReleaseUrl('https://evil.example/'));
+});
+
+test('인터넷에 보내는 앱 이름은 영문만 (한글이 있으면 GitHub 설치 파일 서버가 HTTP 400)', () => {
+  const el = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) 수업사이드바/45.4.1 Chrome/156.0.8078.100 Electron/45.4.1 Safari/537.36';
+  const ua = asciiUserAgent(el, '0.3.10');
+  assert.equal(ua, 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) LessonSidebar/0.3.10 Chrome/156.0.8078.100 Electron/45.4.1 Safari/537.36');
+  assert.match(asciiUserAgent('A/1 수업 사이드바/0.3.8 B/2', '1.0'), /^A\/1 LessonSidebar\/1\.0 B\/2$/);   // 띄어 쓴 한글 이름도 한 덩이로
+  assert.equal(asciiUserAgent('', '1.0'), 'LessonSidebar/1.0');
+  assert.equal(asciiUserAgent('수업', '1.0'), 'LessonSidebar/1.0');
+  for (const u of [ua, asciiUserAgent('x\u00e9 y\u200b z\u3000w', '1')]) assert.ok(/^[\x20-\x7e]+$/.test(u), u);
 });

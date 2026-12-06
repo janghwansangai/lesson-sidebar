@@ -34,7 +34,11 @@
     },
     "files": [
       "src/**/*",
-      "package.json"
+      "package.json",
+      "sample-lesson/**/*",
+      "!sample-lesson/.sidebar{,/**}",
+      "!sample-lesson/**/~$*",
+      "!sample-lesson/**/.DS_Store"
     ],
     "extraResources": [
       {
@@ -47,16 +51,6 @@
       {
         "from": "../poc/package.json",
         "to": "poc/package.json"
-      },
-      {
-        "from": "sample-lesson",
-        "to": "sample-lesson",
-        "filter": [
-          "**/*",
-          "!.sidebar/**",
-          "!**/~$*",
-          "!**/.DS_Store"
-        ]
       }
     ],
     "mac": {

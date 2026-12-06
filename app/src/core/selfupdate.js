@@ -33,7 +33,9 @@ async function downloadOnce(url, file, { fetchFn = fetch, onProgress, expected =
   const r = await fetchFn(url, { signal: AbortSignal.timeout(timeoutMs), cache: 'no-store' });
   if (!r.ok){
     const body = await r.text().catch(() => '');
-    throw Object.assign(new Error(`HTTP ${r.status}`), { detail: `${r.url || url} ${body.replace(/\s+/g, ' ').slice(0, 400)}` });
+    // 어느 서버가 거절했는지 기록에 남긴다 (주소의 ? 뒤 서명은 빼고). 0.3.9까지는 이것이 없어 원인을 늦게 찾았다
+    const hdr = ['server', 'x-cache', 'x-served-by'].map(k => { const v = r.headers?.get?.(k); return v ? `${k}=${v}` : ''; }).filter(Boolean).join(' ');
+    throw Object.assign(new Error(`HTTP ${r.status}`), { detail: `${String(r.url || url).split('?')[0]} ${hdr} ${body.replace(/\s+/g, ' ').slice(0, 300)}`.replace(/\s+/g, ' ').trim() });
   }
   const total = Number(r.headers.get('content-length')) || expected || 0;
   mkdirSync(path.dirname(file), { recursive: true });
