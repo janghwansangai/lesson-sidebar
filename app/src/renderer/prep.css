@@ -37,6 +37,9 @@ input:disabled{background:var(--surface-2);color:var(--muted)}
 .where{border:0;background:none;padding:0;font:inherit;font-size:inherit;color:var(--muted);text-align:left;cursor:pointer;word-break:break-all;user-select:text}
 .where:hover:not(:disabled){color:var(--accent);text-decoration:underline}
 .where:disabled{cursor:default}
+/* 보관함 안내: 처음 정해 둔 이 PC 폴더 안내(옅게), 보관함을 못 쓸 때(경고) */
+.lib-note{margin:0;font-size:11.5px;line-height:1.5;color:var(--muted)}
+.lib-note.bad{background:var(--bad-soft);color:var(--bad);border-radius:8px;padding:7px 9px}
 .lib-list{list-style:none;margin:0;padding:0;flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:2px}
 .lib-list li{padding:8px 10px;border-radius:8px;cursor:pointer;display:flex;flex-direction:column;gap:1px}
 .lib-list li:hover{background:var(--surface-2)}

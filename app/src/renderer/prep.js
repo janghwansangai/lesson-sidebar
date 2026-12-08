@@ -43,6 +43,14 @@ function renderLibrary(){
   $('#lib-setup').hidden = !setup;
   $('#lib-change').textContent = choosing ? '닫기' : '위치 바꾸기';
   $('#new-btn').disabled = !L.root;
+  // 보관함 안내: 못 쓰면 경고(구글 드라이브가 꺼짐 등), 처음 정해 둔 이 PC 폴더이고 아직 수업이 없으면 함께 쓰는 법
+  const note = $('#lib-note');
+  note.className = L.problem ? 'lib-note bad' : 'lib-note';
+  note.textContent = L.problem ? L.problem
+    : L.auto && L.root && !L.lessons.length && !setup ? '처음 정해 둔 이 ' + (S.platform === 'win32' ? 'PC' : '맥') + ' 폴더입니다. 맥·윈도우에서 같은 수업을 쓰려면 "위치 바꾸기"에서 구글 드라이브를 고르세요.'
+      + (S.platform === 'win32' ? ' 껐다 켜면 C: 드라이브가 처음으로 돌아가는 학교 PC라면 D: 드라이브나 구글 드라이브로 바꿔 주세요.' : '')
+    : '';
+  note.hidden = !note.textContent;
   if (setup){
     if (!L.root && !findAsked){ findAsked = true; api.act('findLibraries'); }
     $('#lib-setup').innerHTML = setupHtml(L);

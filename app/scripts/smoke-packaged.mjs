@@ -63,6 +63,10 @@ if (!url){
   const p = await (await fetch(`${url}/prep?do=open`)).json();
   if (!p.library) fail('수업 준비 화면 상태를 읽지 못했습니다');
   else console.log('통과: 수업 준비 화면이 열렸습니다');
+  // 새로 설치하면 묻지 않고 이 PC 안의 폴더(문서 › 수업 사이드바)가 보관함 (2026-12-08). 예전에 정한 보관함이 있는 PC면 그것
+  if (p.library && !p.library.root) fail('수업 보관함이 저절로 정해지지 않았습니다');
+  else if (p.library) console.log(`통과: 수업 보관함 ${p.library.where}${p.library.auto ? ' (처음 켤 때 저절로 정함)' : ''}${p.library.problem ? ` — 문제: ${p.library.problem}` : ''}`);
+  if (p.library?.problem) fail(`수업 보관함을 쓸 수 없습니다: ${p.library.problem}`);
   await fetch(`${url}/act?do=quit`).catch(() => {});
   for (let i = 0; i < 20 && exited === null; i++) await sleep(250);
   if (exited === null) child.kill();
