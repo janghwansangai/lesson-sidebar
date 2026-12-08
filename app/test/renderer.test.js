@@ -3,8 +3,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const DIR = new URL('../src/renderer/', import.meta.url).pathname;
+const DIR = fileURLToPath(new URL('../src/renderer/', import.meta.url));   // .pathname은 윈도우에서 /D:/… 가 되어 못 찾음
 
 test('모든 화면 CSS가 hidden 표시를 지킨다 (display 지정에 밀려 판서 막대가 남던 오류, 2026-12-08)', () => {
   // 판서 펜에서 포인터 강조로 바꾸면 겹침 창은 그대로 보이고 막대에 hidden만 붙는데,
