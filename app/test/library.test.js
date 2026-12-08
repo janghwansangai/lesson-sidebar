@@ -1,10 +1,10 @@
 // 수업 보관함: 화면에 보일 짧은 위치, 구글 드라이브 알아보기, 보관함 옮기기
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync, readdirSync, chmodSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { shortPath, maskEmail, suggestRoots, searchStarts, findLibraries, libraryProblem, moveLesson, listLessons } from '../src/core/library.js';
+import { shortPath, maskEmail, suggestRoots, localRoots, writeProblem, writeProblemText, searchStarts, findLibraries, libraryProblem, moveLesson, listLessons } from '../src/core/library.js';
 
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), 'lib-'));
 
@@ -176,4 +176,43 @@ test('새 보관함에 같은 이름이 있으면 옮기지 않는다', async ()
   const src = lesson(from, '수업4'); lesson(to, '수업4');
   await assert.rejects(moveLesson(src, to, { trash: async () => {} }), /같은 이름/);
   assert.ok(existsSync(path.join(src, 'lesson.json')));
+});
+
+// 2026-12-08 선생님 결정: 새로 설치하면 이 PC 안의 폴더를 묻지 않고 보관함으로 (구글 드라이브가 꺼져 있거나 쓸 권한이 없으면 꾸러미 가져오기가 실패했다)
+test('처음 보관함 자리: 문서 폴더 → 사용자 폴더. 문서 폴더가 OneDrive로 옮겨져 있으면 사용자 폴더', () => {
+  assert.deepEqual(localRoots({ platform: 'darwin', home: '/Users/t' }).map(r => [r.kind, r.label, r.path]),
+    [['documents', '이 맥의 문서 폴더', '/Users/t/Documents/수업 사이드바'], ['home', '이 맥의 홈 폴더', '/Users/t/수업 사이드바']]);
+  const win = { platform: 'win32', home: 'C:\\Users\\kim' };
+  assert.deepEqual(localRoots({ ...win, documents: 'D:\\문서' }).map(r => r.path), ['D:\\문서\\수업 사이드바', 'C:\\Users\\kim\\수업 사이드바']);
+  for (const od of ['C:\\Users\\kim\\OneDrive\\문서', 'C:\\Users\\kim\\OneDrive - 학교\\Documents']){
+    assert.deepEqual(localRoots({ ...win, documents: od }).map(r => [r.kind, r.label]), [['home', '이 PC의 사용자 폴더']], od);
+  }
+  // 위치 바꾸기의 '새로 만들 곳' 끝에도 같은 자리
+  const sug = suggestRoots({ ...win, documents: 'C:\\Users\\kim\\OneDrive\\문서', env: {}, exists: () => false, readdir: () => { throw new Error('없음'); } });
+  assert.deepEqual(sug.map(s => s.path), ['C:\\Users\\kim\\수업 사이드바']);
+});
+
+test('보관함에 쓸 수 있는지: 쓸 수 있으면 null(폴더를 미리 만들지 않음), 파일이면 missing, 쓰기 금지면 readonly', () => {
+  const d = tmp();
+  assert.equal(writeProblem(d), null);
+  const notYet = path.join(d, '아직 없음', '수업 사이드바');
+  assert.equal(writeProblem(notYet), null);
+  assert.ok(!existsSync(path.join(d, '아직 없음')));                       // 고르기만 하고 취소하면 빈 폴더가 남지 않게
+  assert.deepEqual(readdirSync(d), [], '확인용 파일이 남지 않는다');
+  writeFileSync(path.join(d, '파일'), 'x');
+  assert.equal(writeProblem(path.join(d, '파일')), 'missing');
+  assert.equal(writeProblem(''), 'missing');
+  if (process.platform !== 'win32' && process.getuid?.() !== 0){          // 윈도우는 chmod로 쓰기를 막지 못함, 관리자는 다 씀
+    const ro = path.join(d, '읽기만');
+    mkdirSync(ro); chmodSync(ro, 0o500);
+    try { assert.equal(writeProblem(path.join(ro, '수업 사이드바')), 'readonly'); }
+    finally { chmodSync(ro, 0o700); }
+  }
+});
+
+test('보관함을 못 쓸 때의 말: 구글 드라이브면 드라이브를 켜라고, 아니면 다시 고르라고', () => {
+  assert.match(writeProblemText('missing', 'G:\\내 드라이브\\수업 사이드바'.replaceAll('\\', path.sep)), /구글 드라이브가 꺼져/);
+  assert.match(writeProblemText('readonly', '/x/공유 드라이브/학교/수업 사이드바'.replaceAll('/', path.sep)), /권한이 없습니다/);
+  assert.match(writeProblemText('missing', path.join(os.tmpdir(), '수업 사이드바')), /USB/);
+  for (const k of ['missing', 'readonly']) assert.match(writeProblemText(k, '/x'), /위치 바꾸기/);
 });

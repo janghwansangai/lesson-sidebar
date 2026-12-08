@@ -1,5 +1,6 @@
-// 수업 보관함: 수업 폴더들이 들어 있는 상위 폴더 (보통 구글 드라이브의 "수업 사이드바").
-import { readdirSync, readFileSync, existsSync, statSync, renameSync, mkdirSync, writeFileSync, realpathSync } from 'node:fs';
+// 수업 보관함: 수업 폴더들이 들어 있는 상위 폴더 (처음에는 이 PC의 문서 폴더 "수업 사이드바", 맥·윈도우에서 함께 쓰려면 구글 드라이브).
+import { readdirSync, readFileSync, existsSync, statSync, renameSync, mkdirSync, writeFileSync, realpathSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { cp, rm, readdir as readdirP } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -19,10 +20,54 @@ export function maskEmail(e){
 // (.Encrypted: 구글 드라이브가 만드는 숨은 폴더 — 2026-11-23 윈도우 선생님 PC의 G:에 있어 진짜 구글 드라이브가 추천에서 빠졌다)
 const DRIVEFS_TOP = /^(내 드라이브|My Drive|공유 드라이브|Shared drives|다른 컴퓨터|Other computers|\.shortcut-targets-by-id|\.Encrypted|desktop\.ini|System Volume Information)$/i;
 
-/** 보관함으로 쓸 만한 위치. 구글 드라이브 데스크톱이 있으면 먼저.
- *  o: 시험용으로 바꿔 넣는 값 (platform, home, env, exists, readdir) */
+/** 이 PC 안의 보관함 자리 (구글 드라이브·OneDrive 같은 동기화 폴더가 아닌 곳). 앞에서부터 써 본다.
+ *  새로 설치하면 묻지 않고 여기에 둔다 (2026-12-08 선생님 결정: 윈도우에서 구글 드라이브를 고르니
+ *  드라이브가 꺼져 있거나 쓸 권한이 없을 때 꾸러미 가져오기가 실패했다 — 맥·윈도우 모두 오류 없는 기본 폴더로).
+ *  documents: 운영체제가 아는 '문서' 폴더 (윈도우는 OneDrive로 옮겨져 있을 수 있음 → 그러면 사용자 폴더) */
+export function localRoots({ platform = process.platform, home = os.homedir(), documents = null } = {}){
+  const P = platform === 'win32' ? path.win32 : path.posix;
+  const docs = documents || P.join(home, 'Documents');
+  const out = [];
+  if (!cloudOf(docs + P.sep)) out.push({ kind: 'documents', label: platform === 'win32' ? '이 PC의 문서 폴더' : '이 맥의 문서 폴더', path: P.join(docs, LIB_NAME) });
+  out.push({ kind: 'home', label: platform === 'win32' ? '이 PC의 사용자 폴더' : '이 맥의 홈 폴더', path: P.join(home, LIB_NAME) });
+  return out;
+}
+
+/** 그 폴더에 수업을 저장할 수 있는지. 아직 없는 폴더는 있는 데까지 올라가 거기서 본다 (폴더를 미리 만들지 않음).
+ *  작은 파일을 하나 썼다가 바로 지운다. 되면 null, 안 되면 'missing'(드라이브·폴더가 없음 — 구글 드라이브가 꺼짐 등) | 'readonly'(쓸 권한 없음) */
+export function writeProblem(dir){
+  if (!dir) return 'missing';
+  let d = path.resolve(String(dir));
+  for (;;){
+    let st = null;
+    try { st = statSync(d); } catch { /* 없음 → 위로 */ }
+    if (st){ if (!st.isDirectory()) return 'missing'; break; }
+    const up = path.dirname(d);
+    if (up === d) return 'missing';   // 드라이브(G: 등)부터 없음
+    d = up;
+  }
+  const f = path.join(d, `.수업 사이드바 쓰기 확인-${randomBytes(4).toString('hex')}`);
+  try { writeFileSync(f, ''); }
+  catch (e){ return e.code === 'ENOENT' || e.code === 'ENOTDIR' ? 'missing' : 'readonly'; }
+  try { rmSync(f, { force: true }); } catch { /* 지우기만 실패해도 쓸 수는 있음 */ }
+  return null;
+}
+
+/** 보관함에 쓸 수 없을 때 선생님께 보일 말 */
+export function writeProblemText(problem, dir){
+  const drive = cloudOf(String(dir ?? '') + path.sep) === '구글 드라이브';
+  if (problem === 'missing') return drive
+    ? '수업 보관함 위치를 찾을 수 없습니다. 구글 드라이브가 꺼져 있거나 로그인이 풀렸을 수 있습니다 · 구글 드라이브를 켜거나 "위치 바꾸기"로 이 PC 폴더를 골라 주세요'
+    : '수업 보관함 위치를 찾을 수 없습니다 (USB·네트워크 드라이브가 빠졌거나 폴더가 옮겨졌을 수 있습니다) · "위치 바꾸기"로 다시 골라 주세요';
+  return drive
+    ? '이 구글 드라이브 폴더에는 쓸 권한이 없습니다 (보기 권한만 있는 공유 드라이브 등) · "위치 바꾸기"로 이 PC 폴더나 쓸 수 있는 폴더를 골라 주세요'
+    : '이 폴더에는 쓸 권한이 없습니다 · "위치 바꾸기"로 쓸 수 있는 폴더(이 PC의 문서 폴더 등)를 골라 주세요';
+}
+
+/** 보관함으로 쓸 만한 위치. 구글 드라이브 데스크톱이 있으면 먼저, 끝에 이 PC 안의 자리.
+ *  o: 시험용으로 바꿔 넣는 값 (platform, home, env, exists, readdir, documents) */
 export function suggestRoots(o = {}){
-  const { platform = process.platform, home = os.homedir(), env = process.env, exists = existsSync, readdir = readdirSync } = o;
+  const { platform = process.platform, home = os.homedir(), env = process.env, exists = existsSync, readdir = readdirSync, documents = null } = o;
   const P = platform === 'win32' ? path.win32 : path.posix;
   const out = [];
   const cs = P.join(home, 'Library', 'CloudStorage');
@@ -55,7 +100,7 @@ export function suggestRoots(o = {}){
       if (exists(p)) out.push({ kind: 'drive', label: '구글 드라이브', path: P.join(p, LIB_NAME) });
     }
   }
-  out.push({ kind: 'documents', label: platform === 'win32' ? '이 PC의 문서 폴더' : '이 맥의 문서 폴더', path: P.join(home, 'Documents', LIB_NAME) });
+  out.push(localRoots({ platform, home, documents })[0]);
   return out;
 }
 

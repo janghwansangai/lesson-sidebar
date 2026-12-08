@@ -277,6 +277,7 @@ export async function importBundle(info, libraryRoot, { mode = 'copy', existing 
   let count = 0, written = 0;
   const { zip, entries } = await scan(info.file, limits);
   try {
+    mkdirSync(libraryRoot, { recursive: true });   // 보관함 폴더가 지워졌어도 다시 만든다 (드라이브째 없으면 여기서 실패 → 쉬운 말로 알림)
     mkdirSync(tmp);
     for (const x of entries){
       if (x.dir || !x.name.startsWith(info.base)) continue;

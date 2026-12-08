@@ -97,6 +97,16 @@ test('가져오기: 다른 보관함에 그대로 풀리고, 사이드바가 바
   assert.ok(!readdirSync(lib2).some(n => n.startsWith('.가져오는 중')));     // 임시 폴더 남지 않음
 });
 
+test('가져오기: 보관함 폴더가 지워졌어도 다시 만들어 푼다 (처음 정해 둔 문서 폴더를 지운 경우 등)', async () => {
+  const doc = await makeLesson();
+  const out = path.join(tmp(), 'a.zip');
+  await exportBundle(doc.root, out);
+  const lib = path.join(tmp(), '없어진 보관함', '수업 사이드바');
+  const r = await importBundle(await inspectBundle(out), lib);
+  assert.ok(existsSync(path.join(r.root, 'lesson.json')));
+  assert.equal(path.dirname(r.root), lib);
+});
+
 test('같은 수업이 있으면: 사본은 _2 폴더와 새 수업 번호, 덮어쓰기는 기존 것을 .sidebar/덮어쓰기 전에 둔다', async () => {
   const doc = await makeLesson();
   const out = path.join(tmp(), 'a.zip');

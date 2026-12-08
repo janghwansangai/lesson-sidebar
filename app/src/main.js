@@ -16,7 +16,7 @@ import { loadLesson } from './core/lesson.js';
 import { startFileServer } from './core/fileserver.js';
 import { Session, TILE_LAYOUTS } from './core/session.js';
 import { LessonDoc } from './core/editor.js';
-import { listLessons, suggestRoots, searchStarts, findLibraries, LIB_NAME, shortPath, libraryProblem, moveLesson, hiddenLessons, setHidden, inLibrary } from './core/library.js';
+import { listLessons, suggestRoots, localRoots, writeProblem, writeProblemText, searchStarts, findLibraries, LIB_NAME, shortPath, libraryProblem, moveLesson, hiddenLessons, setHidden, inLibrary } from './core/library.js';
 import { writeLock, clearLock, otherLock, deviceName } from './core/lock.js';
 import { exportBundle, inspectBundle, importBundle, findExisting, fmtBytes } from './core/bundle.js';
 import { precheck, checkLink, cloudOf } from './core/precheck.js';
@@ -1352,6 +1352,36 @@ function openPrep(){
 }
 
 const libraryRoot = () => readSettings().libraryRoot ?? null;
+const documentsDir = () => { try { return app.getPath('documents'); } catch { return null; } };
+
+/** 처음 켰을 때(보관함을 정한 적이 없을 때) 이 PC 안의 폴더를 묻지 않고 보관함으로 정한다 (2026-12-08 선생님 결정, docs/poc/mac.md 86).
+ *  문서 폴더 → (문서가 OneDrive 등 동기화 폴더거나 쓸 수 없으면) 사용자 폴더 → 설정 폴더 순으로 써 보고 되는 곳.
+ *  예전에 정한 보관함(구글 드라이브 포함)은 그대로 둔다. 설정 파일을 읽지 못하면(깨짐 등) 아무것도 바꾸지 않는다.
+ *  개발·시험 실행은 선생님 문서 폴더를 건드리지 않게 설정 폴더(시험용) 안에 둔다 */
+function setupDefaultLibrary(){
+  let s;
+  try { s = JSON.parse(readFileSync(settingsFile(), 'utf8')); }
+  catch (e){ if (e.code !== 'ENOENT') return; s = {}; }
+  if (s.libraryRoot) return;
+  const inData = path.join(app.getPath('userData'), LIB_NAME);
+  const cands = !app.isPackaged || process.env.SIDEBAR_USERDATA ? [inData]
+    : [...localRoots({ documents: documentsDir() }).map(c => c.path), inData];
+  for (const dir of cands){
+    try { mkdirSync(dir, { recursive: true }); } catch { continue; }
+    if (writeProblem(dir)) continue;
+    saveSettings({ libraryRoot: dir, libraryAuto: true });
+    return;
+  }
+}
+
+/** 보관함에 쓰다 실패한 오류를 쉬운 말로: 보관함 자체를 못 쓰는 경우(구글 드라이브가 꺼짐·쓸 권한 없음)만 바꾸고, 나머지는 그대로 */
+const LIB_ERR = new Set(['ENOENT', 'ENOTDIR', 'EPERM', 'EACCES', 'EROFS', 'EIO', 'ENXIO', 'ENODEV']);
+function libraryErrorText(e){
+  const lib = libraryRoot();
+  if (!lib || !LIB_ERR.has(e?.code)) return null;
+  const problem = writeProblem(lib);
+  return problem ? writeProblemText(problem, lib) : null;
+}
 
 // 보관함 고르기에 보일 것: 추천 위치(처음 한 번 읽어 둠)와 구글 드라이브에서 찾은, 이미 쓰던 보관함 (다른 PC가 만든 것 포함)
 let libSug = null, libFound = null, libFoundAt = 0;
@@ -1359,7 +1389,7 @@ let libSug = null, libFound = null, libFoundAt = 0;
 const pathKey = p => { const r = path.resolve(String(p)).normalize('NFC'); return process.platform === 'win32' ? r.toLowerCase() : r; };
 const samePath = (a, b) => !!a && !!b && pathKey(a) === pathKey(b);
 function librarySuggestions(){
-  return libSug ??= suggestRoots().map(s => ({ ...s, where: shortPath(s.path) }));
+  return libSug ??= suggestRoots({ documents: documentsDir() }).map(s => ({ ...s, where: shortPath(s.path) }));
 }
 async function findLibrariesNow(){
   if (libFound?.busy) return;
@@ -1392,6 +1422,9 @@ function prepSnapshot(){
     // 처음에는 짧은 위치(where)로 보인다: 전체 경로에는 PC 사용자 이름·구글 계정 이메일이 들어 있어 연수 화면에 띄우면 드러난다.
     // 위치 글자를 누르면 전체 경로로 바뀌고(fullPath), 그 선택은 설정에 남는다
     library: { root, where: shortPath(root), lessons: root ? listLessons(root) : [], libName: LIB_NAME, hidden: root ? hiddenLessons(root).size : 0,
+      // 보관함 폴더가 없어졌으면(구글 드라이브가 꺼짐 등) 알린다 — 매번 쓰기 시험은 하지 않고 있는지만 본다 (가볍게)
+      problem: root && !existsSync(root) ? writeProblemText('missing', root) : null,
+      auto: !!readSettings().libraryAuto,
       // 추천 위치는 처음(보관함 없음)이나 고르기 칸을 열었을 때만 읽는다 (윈도우는 드라이브 문자마다 폴더 목록을 읽음)
       suggestions: !root || libFound ? librarySuggestions().map(s => ({ ...s, current: samePath(s.path, root) })) : [],
       found: libFound && { ...libFound, list: libFound.list.map(f => ({ ...f, current: samePath(f.path, root),
@@ -1477,6 +1510,8 @@ async function changeLibrary(dir, p = {}){
   const cand = doc && !insideDir(doc.root, dir) && !lessons.some(l => l.folder === doc.root)
     ? [...lessons, { folder: doc.root, title: doc.data.title }] : lessons;
   const bad = libraryProblem(dir, cand); if (bad) throw new Error(bad);
+  // 고르기 전에 실제로 써 본다: 꺼진 구글 드라이브, 보기 권한만 있는 공유 드라이브 등은 고르지 못하게 (나중에 가져오기·새 수업이 실패하지 않게)
+  const wp = writeProblem(dir); if (wp) throw new Error(writeProblemText(wp, dir));
   const curIn = doc && cand.some(l => l.folder === doc.root);
   let pick = 'keep';
   if (cand.length){
@@ -1495,14 +1530,14 @@ async function changeLibrary(dir, p = {}){
   mkdirSync(dir, { recursive: true });
   if (pick === 'cur') return oneAtATime(() => moveLessons(cand.filter(l => l.folder === doc.root), dir, lessons.filter(l => l.folder !== doc.root).length));
   if (pick === 'all') return oneAtATime(() => moveLessons(cand, dir));
-  saveSettings({ libraryRoot: dir });
+  saveSettings({ libraryRoot: dir, libraryAuto: false });
   const closed = closeDocOutside(dir);
   note(`수업 보관함: ${shortPath(dir)}` + (lessons.length ? ` · 예전 수업 ${lessons.length}개는 예전 위치(${shortPath(old)})에 그대로 있습니다` : '')
     + (closed ? ' · 보던 수업은 새 보관함 밖이라 닫았습니다' : ''));
 }
 
 async function moveLessons(lessons, dir, rest = 0){
-  saveSettings({ libraryRoot: dir });   // 먼저 바꿔 둔다: 옮기는 대로 새 목록에 보이고, 도중에 꺼져도 남은 수업은 예전 위치에 그대로
+  saveSettings({ libraryRoot: dir, libraryAuto: false });   // 먼저 바꿔 둔다: 옮기는 대로 새 목록에 보이고, 도중에 꺼져도 남은 수업은 예전 위치에 그대로
   const wasDoc = doc?.root ?? null;
   const moved = new Map(), skipped = [];
   let n = 0;
@@ -1866,7 +1901,7 @@ async function prepAct(action, payload){
   if (!fn) return false;
   const p = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
   try { await fn(p); }
-  catch (e){ note(e.message); }
+  catch (e){ note(libraryErrorText(e) ?? e.message); }
   prepPush();
   return true;
 }
@@ -2095,6 +2130,7 @@ app.whenReady().then(async () => {
   session.on('change', push);
   await session.refreshDisplays();
 
+  setupDefaultLibrary();
   const settings = readSettings();
   prefs = { opacity: OPACITY_STEPS.includes(settings.opacity) ? settings.opacity : 100, aside: ASIDE_OK && !!settings.aside, recMic: settings.recMic !== false, recSys: typeof settings.recSys === 'boolean' ? settings.recSys : IS_WIN,   // 맥은 아직 시험 중이라 기본은 끔 (docs/poc/mac.md 49)
      recMicId: typeof settings.recMicId === 'string' ? settings.recMicId : '', recScreen: settings.recScreen === 'teacher' ? 'teacher' : 'student', recLight: !!settings.recLight, updateCheck: settings.updateCheck !== false, shortcuts: settings.shortcuts !== false };
