@@ -159,7 +159,7 @@ function row(it){
     `<button class="act x" data-act="close" title="창 닫기" aria-label="${esc(it.title)} 창 닫기">✕</button>` : '');
   return `<div class="it${open ? ' open' : ''}${front ? ' front' : ''}${sel ? ' sel' : ''}${it.problem ? ' bad' : ''}${open && S.dual && st.disp === 'teacher' ? ' on-t' : ''}" data-id="${esc(it.id)}" role="button" tabindex="0">` +
     `<button class="check" data-act="sel" aria-label="${esc(it.title)} 선택" aria-pressed="${sel}">${sel ? '✓' : ''}</button>` +
-    `<span class="badge" style="--c:var(${c})">${b}</span>` +
+    `<span class="badge" data-c="${c.slice(2)}">${b}</span>` +
     `<span class="it-text"><span class="it-title">${esc(it.title)}</span><span class="it-sub${it.problem || st.status === 'blocked' || (st.note && !open) ? ' warn' : ''}">${esc(sub)}</span></span>` +
     `<span class="state">${state}</span>${acts}</div>`;
 }
