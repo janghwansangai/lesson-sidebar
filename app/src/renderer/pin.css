@@ -1,4 +1,5 @@
 /* 캡처 핀: 그림 전체를 끌어 옮기고, 오른쪽 위 ✕로 닫는다 */
+[hidden]{display:none!important}   /* hidden 표시가 display 지정(flex 등)에 밀리지 않게 — 판서 막대가 남던 오류 (2026-12-08) */
 html,body{margin:0;height:100%;background:#1b2f2a;overflow:hidden}
 body{-webkit-app-region:drag;border:2px solid #f2cd5c;box-sizing:border-box}
 img{display:block;width:100%;height:100%;object-fit:contain;-webkit-user-drag:none;user-select:none}

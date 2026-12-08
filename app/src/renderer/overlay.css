@@ -1,4 +1,5 @@
 /* 발표 도구 겹침 창 (화면 전체, 투명). 포인터 강조는 노란 원, 스포트라이트는 커서 주변만 밝게 */
+[hidden]{display:none!important}   /* hidden 표시가 display 지정(flex 등)에 밀리지 않게 — 판서 막대가 남던 오류 (2026-12-08) */
 html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden;cursor:default}
 .ring{position:fixed;left:0;top:0;width:var(--d,64px);height:var(--d,64px);margin:calc(var(--d,64px) / -2) 0 0 calc(var(--d,64px) / -2);
   border-radius:50%;border:4px solid rgba(242,205,92,.95);background:rgba(242,205,92,.22);box-shadow:0 0 0 2px rgba(0,0,0,.25);
