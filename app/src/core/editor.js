@@ -8,6 +8,7 @@ import { deviceName } from './lock.js';
 
 const BACKUPS = 10;
 const BACKUP_GAP_MS = 60 * 1000;
+const MEMO_MAX = 20000;   // 진행 메모 글자 수 (준비 화면에서 고칠 때)
 /** 같은 이름이 이미 있으면 `이름_2.확장자`처럼 비어 있는 이름을 고른다 (같은 순간에 만든 백업·휴지통 파일이 서로 덮지 않게) */
 function freeName(dir, name){
   const ext = path.extname(name), stem = name.slice(0, name.length - ext.length);
@@ -200,20 +201,92 @@ export class LessonDoc {
     }
   }
 
+  /** 링크 주소를 바꾼다 (자리·띄울 화면은 그대로). 이름이 저절로 붙은 이름이면 새 주소에 맞게 바꾼다. */
+  setLink(id, url){
+    const loc = this.locate(id); if (!loc) throw new Error('자료를 찾지 못했습니다');
+    const it = loc.item;
+    if (it.file || !it.url) throw new Error('링크 자료만 주소를 바꿀 수 있습니다');
+    const d = detectUrl(url);
+    if (d.error) throw new Error(d.error);
+    const old = detectUrl(it.url);
+    if (!old.error && it.title === old.title) it.title = d.title;
+    it.url = d.url;
+    it.type = d.type;
+    if (d.start) it.start = d.start;
+    else if (!START_HINT[d.type]) delete it.start;
+    return it;
+  }
+
+  /**
+   * 파일 자료를 다른 파일로 바꾼다: 새 파일을 같은 구간 폴더·같은 순번으로 복사하고(원본은 그대로),
+   * 옛 파일은 .sidebar/휴지통으로 옮긴다. 자리·띄울 화면은 그대로, 이름은 파일 이름에서 저절로 온 이름일 때만 새 이름으로.
+   */
+  async replaceFile(id, src){
+    const loc = this.locate(id); if (!loc) throw new Error('자료를 찾지 못했습니다');
+    const it = loc.item;
+    if (!it.file) throw new Error('파일 자료만 다른 파일로 바꿀 수 있습니다');
+    const name = path.basename(String(src)).normalize('NFC');
+    if (BLOCKED.test(name)) throw new Error('실행 파일은 넣지 않습니다');
+    if (TEMP_FILE.test(name)) throw new Error('문서 프로그램이 잠시 만드는 임시 파일이라 넣지 않습니다');
+    let st;
+    try { st = statSync(src); } catch { throw new Error('고른 파일을 찾지 못했습니다'); }
+    if (!st.isFile()) throw new Error('폴더는 넣을 수 없습니다 (안의 파일을 골라 주세요)');
+    const ext = extOf(name), stem = name.replace(/\.[^.]+$/, '');
+    const dir = path.posix.dirname(it.file.replace(/\\/g, '/'));
+    const oldBase = path.basename(it.file).replace(/\.[^.]+$/, '');
+    const num = /^(\d+)_/.exec(oldBase)?.[1] ?? pad2(this.nextNumber());
+    const autoTitle = safeName(it.title) === oldBase.replace(/^\d+_/, '').replace(/_\d+$/, '');
+    mkdirSync(this.abs(dir), { recursive: true });
+    // 먼저 임시 이름으로 복사 → 옛 파일을 휴지통으로 → 제 이름으로 (복사가 실패해도 옛 파일은 그대로)
+    const tmpRel = `${dir}/.바꾸는중-${randomBytes(4).toString('hex')}${ext ? '.' + ext : ''}`;
+    try { await fsp.copyFile(src, this.abs(tmpRel), constants.COPYFILE_EXCL); }
+    catch (e){ throw new Error(`복사하지 못했습니다 (${e.code ?? e.message})`); }
+    try { this.toTrash(it.file); }
+    catch (e){ try { unlinkSync(this.abs(tmpRel)); } catch { /* 무시 */ } throw new Error(`옛 파일을 옮기지 못했습니다 (${e.code ?? e.message}) · 그 파일이 다른 프로그램에 열려 있으면 닫고 다시 해 주세요`); }
+    let rel = `${dir}/${num}_${safeName(stem)}${ext ? '.' + ext : ''}`;
+    for (let i = 2; existsSync(this.abs(rel)); i++) rel = `${dir}/${num}_${safeName(stem)}_${i}${ext ? '.' + ext : ''}`;
+    renameSync(this.abs(tmpRel), this.abs(rel));
+    it.file = rel;
+    it.type = typeOfFile(name);
+    if (autoTitle) it.title = stem.slice(0, 80);
+    if (!START_HINT[it.type]) delete it.start;
+    return it;
+  }
+
+  /** 진행 메모 글 읽기·쓰기 (준비 화면에서 바로 고칠 때) */
+  memoFile(id){
+    const loc = this.locate(id);
+    if (!loc || loc.item.type !== 'memo' || !loc.item.file) throw new Error('메모 자료를 찾지 못했습니다');
+    return this.abs(loc.item.file);
+  }
+  readMemo(id){
+    const f = this.memoFile(id);
+    try { return readFileSync(f, 'utf8'); }
+    catch (e){ throw new Error(e.code === 'ENOENT' ? '메모 파일이 없습니다 (아직 동기화 중일 수 있습니다)' : `메모를 읽지 못했습니다 (${e.code ?? e.message})`); }
+  }
+  writeMemo(id, text){
+    const f = this.memoFile(id);
+    const tmp = `${f}.tmp-${process.pid}`;
+    writeFileSync(tmp, String(text ?? '').normalize('NFC').slice(0, MEMO_MAX));
+    renameSync(tmp, f);
+  }
+
+  /** 수업 폴더 안의 파일을 .sidebar/휴지통으로 옮긴다 (지우지 않음) */
+  toTrash(rel){
+    const src = this.abs(rel);
+    if (!existsSync(src)) return;
+    const trash = path.join(this.root, '.sidebar', '휴지통');
+    mkdirSync(trash, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    renameSync(src, path.join(trash, freeName(trash, `${stamp}_${path.basename(src)}`)));
+  }
+
   /** 흐름에서 뺀다. 파일은 지우지 않고 .sidebar/휴지통으로 옮긴다. */
   removeItem(id){
     const loc = this.locate(id); if (!loc) return null;
     loc.sec.items.splice(loc.index, 1);
     if (loc.item.file){
-      try {
-        const src = this.abs(loc.item.file);
-        if (existsSync(src)){
-          const trash = path.join(this.root, '.sidebar', '휴지통');
-          mkdirSync(trash, { recursive: true });
-          const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-          renameSync(src, path.join(trash, freeName(trash, `${stamp}_${path.basename(src)}`)));
-        }
-      } catch { /* 흐름에서는 빠짐 */ }
+      try { this.toTrash(loc.item.file); } catch { /* 흐름에서는 빠짐 */ }
     }
     return loc.item;
   }

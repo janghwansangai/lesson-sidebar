@@ -17,6 +17,10 @@ let addSec = null;
 let msgTimer = 0, lastMsg = '';
 // 보관함 고르기: 처음(보관함 없음)이거나 '위치 바꾸기'를 눌렀을 때 보인다. 보관함이 바뀌면 저절로 닫힌다
 let choosing = false, chooseFrom = null, findAsked = false;
+// ✎ 고치기 칸: 한 번에 자료 하나만 펼친다. 메모 글은 열 때마다 파일에서 새로 읽고, 고치던 링크 주소는 저장 전까지 여기 둔다
+let editing = null;
+const memoText = new Map();   // 자료 id → { text } | { error } | { loading: true }
+const urlDraft = new Map();   // 자료 id → { text, base: 고치기 시작할 때 주소 }
 
 function render(){
   if (!S) return;
@@ -114,14 +118,65 @@ function renderDoc(d){
   $('#add-sec').innerHTML = d.sections.map(s => `<option value="${esc(s.id)}"${s.id === addSec ? ' selected' : ''}>${esc(s.title)}</option>`).join('');
 
   // 입력 중인 칸이 있으면 목록을 다시 그리지 않는다 (글자가 사라지지 않게)
-  if (active && $('#flow').contains(active) && active.tagName === 'INPUT') return;
+  if (active && $('#flow').contains(active) && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
+  if (editing && !d.sections.some(s => s.items.some(it => it.id === editing))) editing = null;   // 다른 곳에서 빠진 자료
   const open = new Set(S.openIds);
   $('#flow').innerHTML = d.sections.map(s => `<div class="sec" data-sec="${esc(s.id)}">
     <div class="sec-h"><input class="st" data-f="sec-title" value="${esc(s.title)}" maxlength="40" aria-label="구간 이름">
       <label class="mins"><input type="number" min="0" max="600" data-f="sec-min" value="${s.minutes || 0}" aria-label="${esc(s.title)} 시간">분</label>
       <span class="cnt">${s.items.length}개</span>
       ${s.items.length ? '' : '<button class="x" data-do="del-sec" title="구간 지우기" aria-label="구간 지우기" type="button">✕</button>'}</div>
-    ${s.items.map(it => row(it, open.has(it.id))).join('') || '<div class="empty-sec">자료를 여기로 끌어다 놓으세요</div>'}</div>`).join('');
+    ${s.items.map(it => row(it, open.has(it.id)) + (it.id === editing ? editBox(it, s, d.sections, open.has(it.id)) : '')).join('') || '<div class="empty-sec">자료를 여기로 끌어다 놓으세요</div>'}</div>`).join('');
+}
+
+const EDIT_IN_BROWSER = new Set(['gdoc', 'gsheet', 'gslides', 'canva', 'gdrive']);
+/** ✎ 고치기 칸: 종류마다 고칠 수 있는 것 (링크 주소 / 파일 열어서 고치기·바꾸기 / 메모 글) + 구간 옮기기 */
+function editBox(it, sec, sections, isOpen){
+  let body = '';
+  if (it.type === 'memo'){
+    const m = memoText.get(it.id) ?? { loading: true };
+    body = m.error ? `<p class="ie-hint warn">${esc(m.error)}</p>`
+      : `<textarea class="ie-memo" data-f="memo" rows="9" maxlength="20000" aria-label="${esc(it.title)} 내용"${m.loading ? ' disabled' : ''}>${esc(m.loading ? '불러오는 중…' : m.text)}</textarea>
+      <p class="ie-hint">글을 고치면 저절로 저장됩니다. 사이드바에서 이 메모를 열면 고친 글이 보입니다.</p>`;
+    body += `<div class="row"><button class="btn sm" data-do="open" type="button">${S.platform === 'win32' ? '메모장' : '텍스트 편집기'}로 열기</button></div>`;
+  } else if (it.file){
+    body = `<p class="ie-hint">수업 폴더에 복사된 파일: <code>${esc(it.file)}</code></p>
+      <div class="row"><button class="btn sm primary" data-do="open" type="button">열어서 고치기</button>
+      <button class="btn sm" data-do="replace" type="button"${isOpen ? ' disabled title="사이드바에서 닫은 뒤 바꿀 수 있습니다"' : ''}>다른 파일로 바꾸기</button></div>
+      <p class="ie-hint">처음 넣은 원본 파일을 고쳐도 수업에는 들어가지 않습니다. <b>열어서 고치기</b>로 여기 복사본을 고치거나, 고친 원본을 <b>다른 파일로 바꾸기</b>로 다시 넣으세요. 자리·띄울 화면은 그대로입니다.</p>`;
+  } else if (it.url){
+    const dr = urlDraft.get(it.id);
+    const val = dr && dr.base === it.url ? dr.text : it.url;
+    body = `<div class="ie-row"><span>링크 주소</span><input class="ie-url" data-u="url" value="${esc(val)}" autocomplete="off" spellcheck="false" aria-label="${esc(it.title)} 링크 주소"${isOpen ? ' disabled' : ''}>
+      <button class="btn sm primary" data-do="set-link" type="button"${isOpen ? ' disabled' : ''}>주소 바꾸기</button></div>
+      ${isOpen ? '<p class="ie-hint warn">사이드바에서 열려 있는 자료입니다. 사이드바에서 닫은 뒤 주소를 바꿀 수 있습니다.</p>' : ''}
+      <div class="row"><button class="btn sm" data-do="open" type="button">${EDIT_IN_BROWSER.has(it.type) ? '브라우저에서 열어 내용 고치기' : '브라우저로 열어 보기'}</button></div>
+      <p class="ie-hint">${EDIT_IN_BROWSER.has(it.type) ? '구글 문서·슬라이드·캔바의 내용은 브라우저에서 고치면 저절로 저장되고, 수업에도 바로 반영됩니다. ' : ''}주소를 바꿔도 자리·띄울 화면은 그대로입니다.</p>`;
+  }
+  const move = sections.length > 1 ? `<div class="ie-row"><span>구간</span><select data-u="sec" aria-label="${esc(it.title)} 구간 옮기기">${sections.map(x =>
+    `<option value="${esc(x.id)}"${x.id === sec.id ? ' selected' : ''}>${esc(x.title)}${x.id === sec.id ? ' (지금)' : ' 끝으로 옮기기'}</option>`).join('')}</select></div>` : '';
+  return `<div class="it-edit" data-id="${esc(it.id)}" role="group" aria-label="${esc(it.title)} 고치기">
+    <div class="ie-h"><b>✎ ${esc(it.title)} 고치기</b><span>이름·시작 위치·띄울 화면은 위 줄에서 바로 고칩니다</span>
+      <button class="x" data-do="edit-close" title="고치기 닫기" aria-label="고치기 닫기" type="button">✕</button></div>
+    ${body}${move}</div>`;
+}
+
+function toggleEdit(id){
+  flushTyping(false);
+  // 고치기 칸 안 글자 칸에 커서가 있으면 목록을 다시 그리지 않으므로 먼저 빠져나온다
+  if (flow.contains(document.activeElement)) document.activeElement.blur();
+  editing = editing === id ? null : id;
+  if (editing && S.doc?.sections.some(s => s.items.some(it => it.id === id && it.type === 'memo'))) loadMemo(id);
+  render();
+  if (editing) document.querySelector(`.it-edit[data-id="${CSS.escape(editing)}"] :is(textarea, input, button.primary):not(:disabled)`)?.focus();
+}
+async function loadMemo(id){
+  memoText.set(id, { loading: true });
+  const r = await api.memo(id);
+  memoText.set(id, r ?? { error: '메모를 불러오지 못했습니다' });
+  if (editing !== id) return;
+  const ta = document.querySelector(`.it-edit[data-id="${CSS.escape(id)}"] textarea`);
+  if (ta && document.activeElement !== ta){ render(); document.querySelector(`.it-edit[data-id="${CSS.escape(id)}"] textarea`)?.focus(); }
 }
 
 const CK = { ok: '정상', warn: '주의', bad: '문제' };
@@ -140,16 +195,16 @@ function row(it, isOpen){
   const [b, c] = BADGE[it.type] ?? BADGE.file;
   const src = it.problem ? `<span class="src warn">${esc(it.problem)}</span>` : `<span class="src">${esc(it.url ?? it.file ?? '')}</span>`;
   const hint = START_HINT[it.type];
-  return `<div class="it" data-id="${esc(it.id)}">
+  return `<div class="it${editing === it.id ? ' editing' : ''}" data-id="${esc(it.id)}">
     <span class="grip" draggable="true" title="끌어서 순서 바꾸기">⋮⋮</span>
-    <span class="badge" style="--c:var(${c})">${b}</span>
+    <span class="badge" data-c="${c.slice(2)}">${b}</span>
     <div class="it-t"><input data-f="title" value="${esc(it.title)}" maxlength="80" aria-label="자료 이름">${src}</div>
     <input class="start" data-f="start" value="${esc(it.start)}" placeholder="${hint ? '시작: ' + hint : '시작 위치 없음'}"${hint ? '' : ' disabled'} aria-label="시작 위치">
     <select class="scr" data-f="screen" aria-label="띄울 화면">
       <option value=""${!it.screen ? ' selected' : ''}>자동 (${it.type === 'memo' ? '교사' : '학생'} 화면)</option>
       <option value="student"${it.screen === 'student' ? ' selected' : ''}>학생 화면</option>
       <option value="teacher"${it.screen === 'teacher' ? ' selected' : ''}>교사 화면</option></select>
-    <span class="extra">${it.type === 'memo' ? '<button class="btn sm" data-do="edit-memo" type="button">편집</button>' : ''}${it.type === 'web' ? '<button class="btn sm" data-do="snapshot" type="button" title="이 페이지를 PDF로 찍어 바로 아래에 넣습니다 (인터넷이 끊겼을 때 대비)">PDF 저장본</button>' : ''}${isOpen ? ' <small title="사이드바에서 열려 있음">열림</small>' : ''}</span>
+    <span class="extra"><button class="btn sm${editing === it.id ? ' on' : ''}" data-do="edit" type="button" aria-expanded="${editing === it.id}" title="링크 주소·파일·메모 내용을 고칩니다">✎ 고치기</button>${it.type === 'web' ? '<button class="btn sm" data-do="snapshot" type="button" title="이 페이지를 PDF로 찍어 바로 아래에 넣습니다 (인터넷이 끊겼을 때 대비)">PDF 저장본</button>' : ''}${isOpen ? ' <small title="사이드바에서 열려 있음">열림</small>' : ''}</span>
     <button class="x" data-do="del" title="흐름에서 빼기 (파일은 휴지통 폴더로)" aria-label="${esc(it.title)} 빼기" type="button">✕</button></div>`;
 }
 
@@ -208,6 +263,7 @@ function editOf(el){
     case 'title': return ['updateItem', { id, title: el.value }];
     case 'start': return ['updateItem', { id, start: el.value }];
     case 'screen': return ['updateItem', { id, screen: el.value || null }];
+    case 'memo': return ['writeMemo', { id, text: el.value }];
   }
   return null;
 }
@@ -269,7 +325,7 @@ $('#url').addEventListener('input', e => {
   if (d.err){ box.className = 'detect err'; box.textContent = d.err; return; }
   const [b, c] = BADGE[d.type];
   box.className = 'detect ok';
-  box.innerHTML = `<span class="badge" style="--c:var(${c})">${b}</span>종류: ${NAME[d.type]} · 브라우저 새 창으로 엽니다`;
+  box.innerHTML = `<span class="badge" data-c="${c.slice(2)}">${b}</span>종류: ${NAME[d.type]} · 브라우저 새 창으로 엽니다`;
 });
 function addLink(){
   const v = $('#url').value.trim(); if (!v) return toast('넣을 링크를 붙여 넣어 주세요');
@@ -284,13 +340,40 @@ $('#add-sec-btn').addEventListener('click', () => api.act('addSection'));
 
 // ---------- 흐름 고치기 ----------
 const flow = $('#flow');
-flow.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.target.blur(); });
+flow.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && e.target.closest('.it-edit')){ e.preventDefault(); const id = editing; toggleEdit(id); flow.querySelector(`.it[data-id="${CSS.escape(id)}"] [data-do="edit"]`)?.focus(); return; }
+  if (e.key === 'Enter' && e.target.dataset?.u === 'url'){ e.preventDefault(); setLink(e.target.closest('[data-id]').dataset.id); return; }
+  if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.target.blur();
+});
+function setLink(id){
+  const inp = flow.querySelector(`.it-edit[data-id="${CSS.escape(id)}"] [data-u="url"]`); if (!inp) return;
+  const v = inp.value.trim();
+  if (!v) return toast('새 링크 주소를 넣어 주세요');
+  const d = detect(v); if (d?.err) return toast(d.err);
+  inp.blur();
+  api.act('setLink', { id, url: v });
+}
+flow.addEventListener('input', e => {
+  if (e.target.dataset?.u === 'url'){ const id = e.target.closest('[data-id]').dataset.id; urlDraft.set(id, { text: e.target.value, base: S.doc?.sections.flatMap(s => s.items).find(it => it.id === id)?.url }); }
+  if (e.target.dataset?.f === 'memo'){ const id = e.target.closest('[data-id]').dataset.id; memoText.set(id, { text: e.target.value }); }
+});
+flow.addEventListener('change', e => {
+  if (e.target.dataset?.u !== 'sec') return;
+  const id = e.target.closest('[data-id]').dataset.id;
+  if (flow.contains(document.activeElement)) document.activeElement.blur();
+  api.act('moveItem', { id, sec: e.target.value, before: null })
+    .then(() => flow.querySelector(`.it-edit[data-id="${CSS.escape(id)}"] [data-u="sec"]`)?.focus());
+});
 flow.addEventListener('click', e => {
   const b = e.target.closest('[data-do]'); if (!b) return;
   const itEl = b.closest('[data-id]'), secEl = b.closest('[data-sec]');
   if (b.dataset.do === 'del') api.act('removeItem', { id: itEl.dataset.id });
   else if (b.dataset.do === 'del-sec') api.act('removeSection', { id: secEl.dataset.sec });
-  else if (b.dataset.do === 'edit-memo') api.act('editMemo', { id: itEl.dataset.id });
+  else if (b.dataset.do === 'edit') toggleEdit(itEl.dataset.id);
+  else if (b.dataset.do === 'edit-close'){ const id = editing; toggleEdit(id); flow.querySelector(`.it[data-id="${CSS.escape(id)}"] [data-do="edit"]`)?.focus(); }
+  else if (b.dataset.do === 'open'){ flushTyping(false); api.act('openItem', { id: itEl.dataset.id }); }
+  else if (b.dataset.do === 'replace') api.act('replaceFile', { id: itEl.dataset.id });
+  else if (b.dataset.do === 'set-link') setLink(itEl.dataset.id);
   else if (b.dataset.do === 'snapshot') api.act('snapshot', { id: itEl.dataset.id });
 });
 
@@ -344,7 +427,7 @@ document.addEventListener('drop', e => {
   if (r && r.dataset.id !== dragId){
     const b = r.getBoundingClientRect();
     if (e.clientY < b.top + b.height / 2) before = r.dataset.id;
-    else before = r.nextElementSibling?.dataset?.id ?? null;
+    else { let n = r.nextElementSibling; while (n && !n.classList.contains('it')) n = n.nextElementSibling; before = n?.dataset.id ?? null; }   // 펼친 고치기 칸은 건너뜀
   }
   const id = dragId; dragId = null; clearMarks();
   if (r && r.dataset.id === id) return;

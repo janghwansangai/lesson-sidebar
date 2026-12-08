@@ -1537,6 +1537,8 @@ function afterEdit(msg){
 }
 
 const str = (v, max = 500) => typeof v === 'string' ? v.slice(0, max) : undefined;
+/** 이 자료가 지금 사이드바에서 열려 있는지 (열린 창이 있으면 주소·파일을 바꾸지 않는다) */
+const openInSidebar = id => !!(doc && session.lesson?.root === doc.root && session.state.get(id)?.wid);
 const absPath = v => { const s = str(v, 4096); return s && path.isAbsolute(s) ? s : null; };
 
 // ---------- 사전 점검 (core/precheck.js가 판단, 여기서는 실제 확인 방법을 넣어 준다) ----------
@@ -1811,6 +1813,47 @@ const PREP_ACTIONS = {
     if (IS_WIN) return L.openWithApp(L.APPS.text, doc.abs(loc.item.file));
     shell.openPath(doc.abs(loc.item.file));
   },
+  // ---------- 자료 고치기 (✎ 고치기 칸) ----------
+  setLink(p){
+    const d = needDoc(), id = str(p.id, 60);
+    if (openInSidebar(id)) throw new Error('사이드바에서 열려 있는 자료입니다 · 사이드바에서 닫은 뒤 주소를 바꿔 주세요');
+    const it = d.setLink(id, str(p.url, 2000));
+    afterEdit(`'${it.title}' 링크 주소를 바꿨습니다`);
+  },
+  async replaceFile(p){
+    const d = needDoc(), id = str(p.id, 60);
+    const loc = d.locate(id); if (!loc?.item.file) throw new Error('파일 자료만 다른 파일로 바꿀 수 있습니다');
+    if (openInSidebar(id)) throw new Error('사이드바에서 열려 있는 자료입니다 · 사이드바에서 닫은 뒤 바꿔 주세요');
+    let file = DEBUG ? absPath(p.path) : null;
+    if (!file){
+      const r = await dialog.showOpenDialog(prepWin, { title: `'${loc.item.title}' 대신 넣을 파일 고르기`, properties: ['openFile'] });
+      if (r.canceled || !r.filePaths[0]) return;
+      file = r.filePaths[0];
+    }
+    const it = await d.replaceFile(id, file);
+    afterEdit(`'${it.title}'(으)로 바꿨습니다 · 새 파일을 수업 폴더로 복사했고, 옛 파일은 .sidebar/휴지통에 있습니다`);
+  },
+  /** 열어서 고치기: 파일은 수업 폴더의 복사본을 그 프로그램으로, 링크는 브라우저로 (구글 문서·슬라이드는 거기서 내용을 고침) */
+  openItem(p){
+    const loc = needDoc().locate(str(p.id, 60)); if (!loc) throw new Error('자료를 찾지 못했습니다');
+    const it = loc.item;
+    if (it.type === 'memo') return PREP_ACTIONS.editMemo(p);
+    if (it.file){
+      const f = doc.abs(it.file);
+      if (!existsSync(f)) throw new Error('파일이 없습니다 (아직 동기화 중일 수 있습니다) · "다른 파일로 바꾸기"로 다시 넣을 수 있습니다');
+      if (!DEBUG) shell.openPath(f);
+      note(`'${it.title}'을(를) 열었습니다 · 수업 폴더에 복사된 파일을 고칩니다 (처음 넣은 원본은 바뀌지 않음) · 다 고치면 저장해 주세요`);
+      return;
+    }
+    if (!/^https?:\/\//i.test(it.url ?? '')) throw new Error('열 수 있는 주소가 없습니다');
+    if (!DEBUG) shell.openExternal(it.url);
+    note(`'${it.title}'을(를) 브라우저로 열었습니다`);
+  },
+  writeMemo(p){
+    const d = needDoc();
+    d.writeMemo(str(p.id, 60), typeof p.text === 'string' ? p.text : '');
+    note('메모를 저장했습니다');
+  },
   reveal(){ shell.openPath(needDoc().root); },
   run(){
     const d = needDoc();
@@ -1946,8 +1989,13 @@ ipcMain.handle('act', (e, action, arg) => {
 });
 ipcMain.handle('prep:state', e => (e.sender === prepWin?.webContents ? prepSnapshot() : null));
 ipcMain.handle('prep:act', (e, action, payload) => (e.sender === prepWin?.webContents ? prepAct(action, payload) : false));
+// 고치기 칸에서 진행 메모 글을 불러온다 ({ text } 또는 { error })
+ipcMain.handle('prep:memo', (e, id) => {
+  if (e.sender !== prepWin?.webContents) return null;
+  try { return { text: needDoc().readMemo(str(id, 60)) }; } catch (err){ return { error: err.message }; }
+});
 // 준비 창이 닫히는 순간 입력 중이던 글자를 놓치지 않도록, 글자 칸 고치기만 동기로 받아 바로 저장한다
-const SYNC_EDITS = new Set(['info', 'updateSection', 'updateItem']);
+const SYNC_EDITS = new Set(['info', 'updateSection', 'updateItem', 'writeMemo']);
 ipcMain.on('prep:act-sync', (e, action, payload) => {
   let ok = false;
   if (e.sender === prepWin?.webContents && SYNC_EDITS.has(action) && payload && typeof payload === 'object' && !Array.isArray(payload)){

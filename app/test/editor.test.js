@@ -1,7 +1,7 @@
 // 준비 화면 로직 시험: 임시 폴더에서 실제로 파일을 복사·이동한다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync, readFileSync, readdirSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, readFileSync, readdirSync, mkdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { LessonDoc } from '../src/core/editor.js';
@@ -209,4 +209,83 @@ test('저장한 배치(layouts)는 lesson.json에 남고, 빠진 자료는 읽�
   assert.deepEqual(L.layouts.map(l => [l.id, l.items.length]), [['lay_1', 2], ['lay_2', 2]]);
   doc.removeItem(b); doc.save();
   assert.deepEqual(loadLesson(doc.root).layouts, []);      // 자료가 하나만 남으면 배치도 빠짐
+});
+
+test('링크 주소를 바꾸면 종류·저절로 붙은 이름이 따라가고, 고친 이름·자리·띄울 화면은 그대로', () => {
+  const d = LessonDoc.create(tmp(), { title: '주소 고치기' });
+  const [s1, s2] = d.data.sections;
+  const a = d.addLink('https://example.com/a', s1.id);           // 이름: example.com (저절로)
+  const b = d.addLink('https://www.youtube.com/watch?v=x&t=65', s2.id, '모둠 영상');
+  d.updateItem(b.id, { screen: 'teacher' });
+  d.setLink(a.id, 'docs.google.com/presentation/d/abc/edit');
+  assert.equal(a.type, 'gslides');
+  assert.equal(a.title, '구글 슬라이드');
+  assert.equal(a.url, 'https://docs.google.com/presentation/d/abc/edit');
+  assert.equal(d.locate(a.id).sec, s1);
+  d.setLink(b.id, 'https://example.org/page');
+  assert.equal(b.type, 'web');
+  assert.equal(b.title, '모둠 영상');      // 선생님이 붙인 이름은 그대로
+  assert.equal(b.screen, 'teacher');
+  assert.equal(b.start, undefined);       // 웹 페이지는 시작 위치가 없다
+  assert.equal(d.locate(b.id).index, 0);
+  assert.throws(() => d.setLink(b.id, 'javascript:alert(1)'), /http/);
+  assert.equal(b.url, 'https://example.org/page');   // 잘못된 주소면 바꾸지 않는다
+  const m = d.addMemo(s1.id);
+  assert.throws(() => d.setLink(m.id, 'https://example.com'), /링크 자료만/);
+});
+
+test('파일 자료를 다른 파일로 바꾸면 같은 자리·순번으로 복사하고 옛 파일은 휴지통으로', async () => {
+  const src = sourceFiles();
+  const d = LessonDoc.create(tmp(), { title: '파일 바꾸기' });
+  const [s1, s2] = d.data.sections;
+  await d.addFiles([path.join(src, '활동지.hwp')], s1.id);
+  const r = await d.addFiles([path.join(src, '수업자료 발표.pptx')], s2.id);
+  const it = r.added[0];
+  d.updateItem(it.id, { screen: 'teacher', start: '3' });
+  const oldFile = it.file;
+  writeFileSync(path.join(src, '수업자료 발표 v2.pdf'), 'new');
+  await d.replaceFile(it.id, path.join(src, '수업자료 발표 v2.pdf'));
+  assert.equal(it.type, 'pdf');
+  assert.equal(it.title, '수업자료 발표 v2');                 // 파일 이름에서 온 이름이라 새 이름으로
+  assert.match(it.file, /^2_전개\/02_수업자료발표v2\.pdf$/);    // 같은 구간 폴더, 같은 순번
+  assert.equal(readFileSync(d.abs(it.file), 'utf8'), 'new');
+  assert.ok(existsSync(path.join(src, '수업자료 발표 v2.pdf')));  // 원본은 그대로
+  assert.ok(!existsSync(d.abs(oldFile)));
+  assert.ok(readdirSync(path.join(d.root, '.sidebar', '휴지통')).some(f => f.endsWith('02_수업자료발표.pptx')));
+  assert.equal(it.screen, 'teacher');
+  assert.equal(it.start, '3');                                   // PDF도 시작 위치(쪽)가 있다
+  assert.equal(d.locate(it.id).sec, s2);
+  assert.ok(!readdirSync(d.abs('2_전개')).some(f => f.startsWith('.바꾸는중')));
+  // 선생님이 고친 이름은 그대로 둔다
+  d.updateItem(it.id, { title: '오늘 발표' });
+  writeFileSync(path.join(src, '발표 v3.pdf'), 'v3');
+  await d.replaceFile(it.id, path.join(src, '발표 v3.pdf'));
+  assert.equal(it.title, '오늘 발표');
+  await assert.rejects(() => d.replaceFile(it.id, path.join(src, '설치.exe')), /실행 파일/);
+  await assert.rejects(() => d.replaceFile(it.id, path.join(src, '없는 파일.pdf')), /찾지 못했습니다/);
+  assert.equal(readFileSync(d.abs(it.file), 'utf8'), 'v3');      // 실패하면 지금 파일 그대로
+  const link = d.addLink('https://example.com', s1.id);
+  await assert.rejects(() => d.replaceFile(link.id, path.join(src, '활동지.hwp')), /파일 자료만/);
+});
+
+test('파일이 없어진 자료도 다른 파일로 바꿔 다시 넣을 수 있다', async () => {
+  const src = sourceFiles();
+  const d = LessonDoc.create(tmp(), { title: '빠진 파일' });
+  const it = (await d.addFiles([path.join(src, '연수 안내.pdf')], d.data.sections[0].id)).added[0];
+  rmSync(d.abs(it.file));
+  await d.replaceFile(it.id, path.join(src, '연수 안내.pdf'));
+  assert.ok(existsSync(d.abs(it.file)));
+});
+
+test('진행 메모 글을 준비 화면에서 읽고 고친다', () => {
+  const d = LessonDoc.create(tmp(), { title: '메모 고치기' });
+  const m = d.addMemo(d.data.sections[0].id);
+  assert.match(d.readMemo(m.id), /^# 진행 메모/);
+  d.writeMemo(m.id, '# 도입\n\n- 인사하고 출석'.normalize('NFD'));
+  assert.equal(readFileSync(d.abs(m.file), 'utf8'), '# 도입\n\n- 인사하고 출석');   // NFC로 저장
+  assert.ok(!readdirSync(path.dirname(d.abs(m.file))).some(f => f.includes('.tmp-')));
+  const link = d.addLink('https://example.com', d.data.sections[0].id);
+  assert.throws(() => d.readMemo(link.id), /메모 자료/);
+  d.writeMemo(m.id, 'x'.repeat(30000));
+  assert.equal(readFileSync(d.abs(m.file), 'utf8').length, 20000);
 });

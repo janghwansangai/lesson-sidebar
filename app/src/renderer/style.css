@@ -60,6 +60,8 @@ body.collapsed{background:transparent}
 .it:hover .check,.list.selecting .check{opacity:1}
 .it.sel .check{background:var(--live);border-color:var(--live);opacity:1}
 .badge{width:30px;height:22px;flex:none;border-radius:5px;background:var(--c);color:var(--on-solid);font-size:10.5px;font-weight:700;display:grid;place-items:center;letter-spacing:-.02em}
+/* 종류 색: 화면 보안 규칙(CSP)이 style 속성을 막아 data-c로 고른다 */
+.badge[data-c="t-red"]{--c:var(--t-red)}.badge[data-c="t-blue"]{--c:var(--t-blue)}.badge[data-c="t-green"]{--c:var(--t-green)}.badge[data-c="t-teal"]{--c:var(--t-teal)}.badge[data-c="t-violet"]{--c:var(--t-violet)}.badge[data-c="t-rose"]{--c:var(--t-rose)}.badge[data-c="t-cyan"]{--c:var(--t-cyan)}.badge[data-c="t-orange"]{--c:var(--t-orange)}.badge[data-c="t-green2"]{--c:var(--t-green2)}.badge[data-c="t-blue2"]{--c:var(--t-blue2)}.badge[data-c="t-pink"]{--c:var(--t-pink)}.badge[data-c="t-purple"]{--c:var(--t-purple)}.badge[data-c="t-stone"]{--c:var(--t-stone)}.badge[data-c="t-slate"]{--c:var(--t-slate)}.badge[data-c="t-slate2"]{--c:var(--t-slate2)}
 .it-text{flex:1;min-width:0;display:flex;flex-direction:column;line-height:1.3}
 .it-title{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .it-sub{font-size:10.5px;color:var(--sb-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
