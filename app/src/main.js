@@ -28,6 +28,7 @@ import { checkUpdate, isReleaseUrl, asciiUserAgent, REPO as GH_REPO } from './co
 import { download, currentMacApp, stageMacUpdate, startMacSwap, startWinInstaller, leftovers, workDirOf, winUpdateDir } from './core/selfupdate.js';
 import qrcode from 'qrcode-generator';
 import { safeName } from './core/types.js';
+import { clampPick, nextDisplay, placeOn, offScreen } from './core/pinplace.js';
 import * as L from './core/launcher.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -343,14 +344,14 @@ function overlayFor(d){
     lockDown(w);
     onGone(w, '발표 도구', () => {
       overlays.delete(d.id); w.destroy();
-      if (grab?.display.id === d.id){ grab = null; globalShortcut.unregister('Escape'); }
+      if (grab?.shots.has(d.id)) endGrab();
       tools.pointer = tools.spot = tools.pen = false; syncTools();
       session.say('발표 도구 화면에 문제가 생겨 껐습니다 · 다시 켜 주세요');
     });
     w.loadFile(path.join(HERE, 'renderer', 'overlay.html'));
     // 다 읽히면 상태를 보내고, 커서도 다시 보낸다 (읽히기 전에 보낸 위치는 버려져서, 마우스를 움직이기 전까지 원이 안 보였다)
     w.webContents.on('did-finish-load', () => {
-      w.webContents.send('overlay:state', { ...tools, grab: grab && grab.display.id === d.id ? grab.payload : null });
+      w.webContents.send('overlay:state', { ...tools, grab: grab?.shots.get(d.id)?.payload ?? null });
       lastCur = null; curIn = null;
     });
     overlays.set(d.id, w);
@@ -475,17 +476,20 @@ ipcMain.on('overlay:save', async e => {
 // 커서가 있는 화면을 찍어 그 화면의 겹침 창에 멈춘 그림으로 보여 준다.
 // - 확대: 커서 둘레를 2배(휠로 1.5~4배)로, 클릭·Esc로 끝
 // - 캡처 핀: 끌어서 영역을 고르면 그 부분을 항상 위 작은 창(핀)으로 고정하고 수업 폴더 _캡처/에 저장
-let grab = null;   // { mode: 'zoom'|'pick', display, image }
+// - 모니터가 여럿이면 캡처 핀은 모든 화면을 멈춰 어느 화면에서든 고르고, 핀의 ⇄로 다른 화면에 보낸다
+//   (전에는 학생 화면에서만 고를 수 있어 교사 화면에서 만든 핀을 학생 화면에 띄울 수 없었다 — 선생님 요청 2026-12-09)
+let grab = null;   // { mode: 'zoom'|'pick', shots: Map(display.id → { display, image, payload }) }
 const pins = new Set();
 const screenAccess = () => process.platform === 'darwin' ? systemPreferences.getMediaAccessStatus('screen') : 'granted';
 const SCREEN_PERM = "화면 기록 권한이 필요합니다. 시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 기록에서 '수업 사이드바'를 켠 뒤, 사이드바를 끝내고 다시 켜 주세요";
-async function captureDisplay(d){
+/** @param only true면 그 화면을 못 찾을 때 다른 화면 그림으로 대신하지 않는다 (여러 화면을 함께 찍을 때) */
+async function captureDisplay(d, only = false){
   const sf = d.scaleFactor || 1;
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: Math.round(d.bounds.width * sf), height: Math.round(d.bounds.height * sf) } });
-  return (sources.find(x => String(x.display_id) === String(d.id)) ?? sources[0])?.thumbnail ?? null;
+  return (sources.find(x => String(x.display_id) === String(d.id)) ?? (only ? null : sources[0]))?.thumbnail ?? null;
 }
 /**
- * @param where 'student'이면 학생 화면(듀얼일 때 — 사이드바 단추), 아니면 마우스가 있는 화면(단축키).
+ * @param where 'student'이면 학생 화면(듀얼일 때 — 사이드바 단추), 아니면 마우스가 있는 화면(단축키). 확대에만 쓴다.
  * (전에는 늘 마우스가 있는 화면이라, 사이드바 단추를 누르면 마우스가 교사 화면에 있어 학생 화면을 확대할 수 없었다 — 선생님 요청 2026-11-22)
  */
 async function startGrab(mode, where){
@@ -501,19 +505,28 @@ async function startGrab(mode, where){
   const cur = screen.getCursorScreenPoint(), sb = win && !win.isDestroyed() ? win.getBounds() : null;
   const onSidebar = !!sb && cur.x >= sb.x && cur.x < sb.x + sb.width && cur.y >= sb.y && cur.y < sb.y + sb.height;
   const here = screen.getDisplayNearestPoint(cur);
+  const all = screen.getAllDisplays();
   const d = (onSidebar || where === 'student' ? studentElectronDisplay() : null) ?? here;
+  const targets = mode === 'pick' && all.length > 1 ? all : [d];   // 캡처 핀은 모든 화면에서 고른다
   for (const w of overlays.values()) if (!w.isDestroyed()) w.hide();
   await new Promise(r => setTimeout(r, 120));   // 겹침 창이 사라진 뒤에 찍는다
-  const image = await captureDisplay(d).catch(() => null);
-  if (!image || image.isEmpty()) return session.say('화면을 찍지 못했습니다');
-  grab = { mode, display: d, image, payload: { mode, src: image.toDataURL() } };
-  const w = overlayFor(d);   // 처음 만드는 겹침 창이면 다 읽힌 뒤(did-finish-load) 그림을 다시 보낸다
-  w.setIgnoreMouseEvents(false);
-  w.webContents.send('overlay:state', { pointer: false, spot: false, pen: false, grab: grab.payload });
-  w.showInactive();
+  const shots = new Map();
+  for (const t of targets){
+    const image = await captureDisplay(t, targets.length > 1).catch(() => null);
+    if (image && !image.isEmpty()) shots.set(t.id, { display: t, image, payload: { mode, src: image.toDataURL() } });
+  }
+  if (!shots.size) return session.say('화면을 찍지 못했습니다');
+  grab = { mode, shots };
+  for (const s of shots.values()){
+    const w = overlayFor(s.display);   // 처음 만드는 겹침 창이면 다 읽힌 뒤(did-finish-load) 그림을 다시 보낸다
+    w.setIgnoreMouseEvents(false);
+    w.webContents.send('overlay:state', { pointer: false, spot: false, pen: false, grab: s.payload });
+    w.showInactive();
+  }
   win?.setAlwaysOnTop(true, 'screen-saver', 1);
   if (!globalShortcut.isRegistered('Escape')) globalShortcut.register('Escape', () => endGrab());
   push();
+  if (shots.size > 1) return session.say('캡처 핀: 어느 화면에서든 끌어서 영역을 고르세요 · Esc로 취소');
   const there = d.id === here.id ? '' : session.dual && d.id === studentElectronDisplay()?.id ? '학생 화면' : '그 화면';   // 마우스가 다른 화면에 있으면
   session.say(mode === 'zoom'
     ? `확대: ${there ? `${there}으로 마우스를 옮기면 그 둘레가 커집니다` : '마우스로 옮기고'} · 휠로 배율(1.5~4배) · 클릭이나 Esc로 끝`
@@ -521,9 +534,12 @@ async function startGrab(mode, where){
 }
 function endGrab(){
   if (!grab) return;
-  const w = overlays.get(grab.display.id);
+  const ids = [...grab.shots.keys()];
   grab = null;
-  if (w && !w.isDestroyed()){ w.webContents.send('overlay:state', { grab: null }); w.hide(); }
+  for (const id of ids){
+    const w = overlays.get(id);
+    if (w && !w.isDestroyed()){ w.webContents.send('overlay:state', { grab: null }); w.hide(); }
+  }
   globalShortcut.unregister('Escape');
   syncTools();
 }
@@ -547,25 +563,51 @@ function makePin(img, r){
   lockDown(pin);
   onGone(pin, '캡처 핀', () => pin.destroy());
   pin.loadFile(path.join(HERE, 'renderer', 'pin.html'));
-  pin.webContents.on('did-finish-load', () => { pin.webContents.send('pin:image', img.toDataURL()); pin.showInactive(); });
+  pin.webContents.on('did-finish-load', () => { pin.webContents.send('pin:image', img.toDataURL()); pin.webContents.send('pin:screens', screen.getAllDisplays().length); pin.showInactive(); });
   pin.on('closed', () => { pins.delete(pin); push(); });
   pins.add(pin);
   push();
 }
+/** 핀을 다음 화면으로: 교사 화면 ↔ 학생 화면 (학생 화면을 모르면 왼쪽부터 차례로) */
+function movePin(pin){
+  const b = pin.getBounds(), from = screen.getDisplayMatching(b);
+  const teacher = win && !win.isDestroyed() ? screen.getDisplayMatching(win.getBounds()) : null;
+  const to = nextDisplay(screen.getAllDisplays(), from.id, { studentId: session.dual ? studentElectronDisplay()?.id : null, teacherId: teacher?.id });
+  if (!to) return session.say('모니터가 하나뿐이라 옮길 화면이 없습니다');
+  const r = placeOn(b, from.workArea, to.workArea);
+  pin.setBounds(r);
+  if (IS_WIN) pin.setBounds(r);   // 배율이 다른 화면으로 옮기면 윈도우는 한 번에 크기가 맞지 않을 때가 있어 한 번 더
+}
+/** 모니터를 빼거나 꽂았을 때: 핀마다 ⇄ 단추를 보이거나 숨기고, 뺀 화면에 있던 핀은 주 화면으로 */
+function syncPins(){
+  const all = screen.getAllDisplays(), main = screen.getPrimaryDisplay();
+  for (const p of pins){
+    if (p.isDestroyed()) continue;
+    p.webContents.send('pin:screens', all.length);
+    const b = p.getBounds();
+    if (offScreen(b, all)) p.setBounds(placeOn(b, b, main.workArea));
+  }
+}
+const pinOf = e => [...pins].find(p => !p.isDestroyed() && p.webContents === e.sender);
 ipcMain.on('overlay:pick', (e, rect) => {
   if (!fromOverlay(e) || grab?.mode !== 'pick' || !rect) return;
-  const { display: d, image } = grab;
+  const id = [...overlays].find(([, w]) => !w.isDestroyed() && w.webContents === e.sender)?.[0];
+  const shot = grab.shots.get(id);
+  if (!shot) return;
+  const { display: d, image } = shot;
+  const multi = grab.shots.size > 1;
   const sf = image.getSize().width / d.bounds.width;
-  const r = { x: Math.max(0, Number(rect.x)), y: Math.max(0, Number(rect.y)), width: Number(rect.width), height: Number(rect.height) };
+  const r = clampPick(rect, d.bounds);   // 화면 밖까지 끌었으면 이 화면 안으로 자른다
   endGrab();
-  if (!(r.width >= 8 && r.height >= 8)) return session.say('캡처를 취소했습니다');
+  if (!r) return session.say('캡처를 취소했습니다');
   const img = image.crop({ x: Math.round(r.x * sf), y: Math.round(r.y * sf), width: Math.round(r.width * sf), height: Math.round(r.height * sf) });
   makePin(img, { x: d.bounds.x + r.x, y: d.bounds.y + r.y, width: r.width, height: r.height });
   const saved = savePin(img);
-  session.say(`캡처를 화면에 고정했습니다 · 끌어서 옮기고 ✕로 닫습니다${saved ? ` · 수업 폴더 _캡처/${saved}에 저장` : ''}`);
+  session.say(`캡처를 화면에 고정했습니다 · ${multi ? '⇄로 다른 화면에 보내고, ' : ''}끌어서 옮기고 ✕로 닫습니다${saved ? ` · 수업 폴더 _캡처/${saved}에 저장` : ''}`);
 });
 ipcMain.on('overlay:end', e => { if (fromOverlay(e)) endGrab(); });
-ipcMain.on('pin:close', e => { for (const p of pins) if (p.webContents === e.sender) p.close(); });
+ipcMain.on('pin:close', e => pinOf(e)?.close());
+ipcMain.on('pin:move', e => { const p = pinOf(e); if (p) movePin(p); });
 
 // ---------- 학생 화면 관리: 미리보기·정지·가리기 (docs/PLAN.md 6.3) ----------
 // 가림 창은 학생 화면 전체를 덮는다 (모니터 한 대면 그 화면 — 가리기만). 화면 찍기에서 빠지게(setContentProtection) 해서
@@ -2157,7 +2199,7 @@ app.whenReady().then(async () => {
   if (trusted) syncAsideWatch();
 
   let t = null;
-  const onDisplays = () => { clearTimeout(t); t = setTimeout(async () => { helper.restartServers(); await session.onDisplaysChanged(); placeSidebar(); for (const [id, w] of overlays){ if (!screen.getAllDisplays().some(d => d.id === id)){ w.destroy(); overlays.delete(id); } } syncTools(); if (cover.mode === 'freeze' && !session.dual) setCover(null); else if (cover.mode) ensureCover(coverDisplay()); syncPreview(); }, 800); };
+  const onDisplays = () => { clearTimeout(t); t = setTimeout(async () => { helper.restartServers(); await session.onDisplaysChanged(); placeSidebar(); for (const [id, w] of overlays){ if (!screen.getAllDisplays().some(d => d.id === id)){ w.destroy(); overlays.delete(id); } } syncTools(); syncPins(); if (cover.mode === 'freeze' && !session.dual) setCover(null); else if (cover.mode) ensureCover(coverDisplay()); syncPreview(); }, 800); };
   screen.on('display-added', onDisplays);
   screen.on('display-removed', onDisplays);
   screen.on('display-metrics-changed', onDisplays);
