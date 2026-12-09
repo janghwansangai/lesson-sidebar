@@ -33,3 +33,7 @@ _캡처/
 
 # Cloudflare 도구(wrangler) 캐시 — 계정 정보가 들어갈 수 있어 올리지 않는다
 .wrangler/
+
+# 구글 로그인 연결 정보(클라이언트 비밀값) — 저장소에 넣지 않는다 (docs/PLAN.md 9.5)
+client_secret*.json
+*google-client*.json

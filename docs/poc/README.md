@@ -13,6 +13,7 @@
 | 5 | 60분 연속 녹화 | Electron 시험 앱 (만들 예정) | 시작 전 | 시작 전 |
 | 6 | 구글 드라이브 폴더 윈도우 ↔ 맥 왕복 | 손으로 하는 절차 (만들 예정) | 시작 전 | 시작 전 |
 | 7 | 학교 PC에서 실행 | 설치 없이 실행 버전 | 해당 없음 | 시작 전 |
+| 8 | 웹 보관함(선택 기능): 구글 드라이브에 직접 올리고 받기 | `poc/drive/drive-poc.mjs` — 안내 `web-library.md` | 구글 클라우드 연결 만들기 대기 | 시작 전 |
 
 OS별 자세한 결과: `mac.md`, `windows.md`
 
@@ -23,6 +24,7 @@ npm test                                         # 공통 로직 단위 테스�
 npm run build:mac                                # 맥만: 도우미 빌드
 node runner/run.js --browsers=chrome,edge,whale  # 기술 검증 실행
 node runner/modal.js [--app=hwp]                 # 저장 창이 떠 있을 때 닫기 시험 (윈도우·맥, 엑셀 또는 한글)
+node drive/drive-poc.mjs --client=<JSON> [--mode=download]  # 웹 보관함 시험 (web-library.md)
 ```
 - 실행기는 **자기가 연 창만** 옮기고 닫는다. 실행 중에는 프로그램 창이 저절로 열리고 움직이니 다른 작업을 잠시 멈춘다.
 - 결과는 화면에 표로 나오고, 자세한 값은 `poc/out/report-*.json`에 남는다 (저장소에는 올리지 않음).
